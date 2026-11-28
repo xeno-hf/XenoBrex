@@ -88,13 +88,18 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b >/dev/null
           ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" xb-ios/app/Info.plist)
           xcrun simctl install "$UDID" xb-ios/build/XenoBrex.app
-          xcrun simctl launch "$UDID" "$ID"
+          # App 自己印的訊息（啟動就結束的話，原因在這裡）留下來，下面檢查沒過時印出來
+          xcrun simctl launch --stdout="$RUNNER_TEMP/ipad-app.out" --stderr="$RUNNER_TEMP/ipad-app.err" "$UDID" "$ID"
           sleep 20
           mkdir -p xb-app/build/shots
           xcrun simctl io "$UDID" screenshot xb-app/build/shots/ipad-launch.png
           # launchctl list 會列出沒有 PID 的 job（已結束的也在）：要找到這個 App 的那一列、而且 PID 欄是數字才算還在跑（bundle ID 照字面比對，不當正規表示式）
           xcrun simctl spawn "$UDID" launchctl list | awk -v id="$ID" 'index($3, "UIKitApplication:" id "[") == 1 && $1 ~ /^[0-9]+$/ { found=1 } END { exit !found }' \
-            || { echo "XenoBrex is not running after launch"; xcrun simctl spawn "$UDID" launchctl list | grep -F "$ID" || true; exit 1; }
+            || { echo "XenoBrex is not running after launch"; xcrun simctl spawn "$UDID" launchctl list | grep -F "$ID" || true;
+                 echo "--- app stdout"; tail -n 60 "$RUNNER_TEMP/ipad-app.out" 2>/dev/null || true;
+                 echo "--- app stderr"; tail -n 120 "$RUNNER_TEMP/ipad-app.err" 2>/dev/null || true;
+                 echo "--- crash reports"; ls -t ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i xenobrex | head -n 3 || true;
+                 exit 1; }
 
       # iPad 版的未簽章 IPA（上一步 build.sh device 建的，實機 arm64）：檔名帶版本，確認壓縮檔完整、兩個執行檔都是實機用的 arm64，算 SHA-256。
       - name: iPad IPA

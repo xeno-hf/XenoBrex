@@ -21,6 +21,8 @@
     <key>UISupportedInterfaceOrientations~ipad</key>
     <array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
     <key>UIViewControllerBasedStatusBarAppearance</key><false/>
+    <!-- Compose Multiplatform 啟動時會檢查這個鍵，沒有或是 false 就直接結束 App -->
+    <key>CADisableMinimumFrameDurationOnPhone</key><true/>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
     <key>NSLocalNetworkUsageDescription</key><string>XenoBrex connects to your bike's ECU over its WiFi module.</string>
     <!-- QB 燒錄要好幾分鐘：燒錄期間用最省電的定位讓 App 在背景繼續跑（同 ReX），位置不記錄 -->
