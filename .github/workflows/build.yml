@@ -28,7 +28,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-26, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # macOS 這一份還要連結 iPad 版的 framework（debug 與 release，iOS 實機版與 iOS 模擬器版各一份，約 30 分鐘），再組 App、在 iOS 模擬器裡啟動：整個約 50 分鐘
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
