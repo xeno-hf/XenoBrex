@@ -117,6 +117,49 @@ class TuneFile private constructor(
             )
         }
 
+        /**
+         * 從版型（XTune 安裝檔的 `Default_<型別>_Template`）產生一份新調校檔的原文，做法同 XTune 離線存檔：
+         * MAP_Type 換成實際平台，V／C／A_Code、Table_ID 與 IO_Config 用 ECU 讀到的，LastSaveTime 是 [time]，CarNote 照版型。
+         * 表的內容照版型；呼叫端再把 ECU 讀回的值填進去（EEPROM 群組、讀不到的表維持版型的值，XTune 也一樣）。
+         */
+        fun fromTemplate(template: String, mapType: String, vCode: Int, cCode: Int, aCode: Int, tableId: String, ioConfig: ByteArray, time: String): String {
+            val root = Xml.parse(template)
+            if (root.name != "AMC_File") throw IllegalArgumentException("Not a tune template: root element is ${root.name}")
+            val fields = linkedMapOf(
+                "MAP_Type" to mapType, "V_Code" to vCode.toString(), "C_Code" to cCode.toString(), "A_Code" to aCode.toString(),
+                "Table_ID" to tableId, "LastSaveTime" to time, "IO_Config" to ioConfigText(ioConfig),
+            )
+            val edits = fields.map { (name, value) ->
+                val e = root.child(name) ?: throw IllegalArgumentException("Tune template is missing $name")
+                val text = escapeText(value)
+                if (e.innerStart == e.innerEnd && template.substring(e.start, e.end).endsWith("/>")) Triple(e.start, e.end, "<$name>$text</$name>")
+                else Triple(e.innerStart, e.innerEnd, text)
+            }.sortedByDescending { it.first }
+            val sb = StringBuilder(template)
+            for ((a, b, t) in edits) sb.setRange(a, b, t)
+            return sb.toString()
+        }
+
+        /** IO_Config 的寫法：前面一個換行，大寫兩位十六進位、逗號分隔，每 16 個換行，最後再一個換行。 */
+        fun ioConfigText(io: ByteArray): String {
+            val sb = StringBuilder("\n")
+            var col = 0
+            for (i in io.indices) {
+                sb.append((io[i].toInt() and 0xFF).toString(16).uppercase().padStart(2, '0'))
+                if (i != io.size - 1) sb.append(',')
+                if (++col == 16) { sb.append('\n'); col = 0 }
+            }
+            sb.append('\n')
+            return sb.toString()
+        }
+
+        /** [ioConfigText] 的反向：IO_Config 文字 → 位元組。格式不對丟 [IllegalArgumentException]。 */
+        fun ioConfigBytes(text: String): ByteArray =
+            text.replace("\r", "").replace("\n", "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                .map { require(it.length == 2) { "Bad IO_Config byte $it" }; it.toInt(16).toByte() }.toByteArray()
+
+        private fun escapeText(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
         /** 一份調校檔所有表加起來最多幾格（實際檔案遠小於這個數）。 */
         const val MAX_CELLS = 4_000_000
 

@@ -220,6 +220,73 @@ note
         assertFalse(t.canUndo); assertFalse(t.hasChanges)
     }
 
+    /**
+     * 帶來源的復原（XB 的功能專頁用）：只復原那個來源自己的紀錄。別的來源的（進頁之前的編輯、從外面換進來的值）不動；
+     * 上面隔著別張表的紀錄可以跳過；拿掉之後其餘紀錄照舊可以依序復原。
+     */
+    @Test
+    fun undoByOriginOnlyTakesThatOriginsRecords() {
+        val t = open()
+        val page = Any()
+        t.setRaw(14, Cell(0, 0), 10)                                   // 進頁之前的編輯：沒有來源
+        assertNull(t.undoTargetFor(page)); assertNull(t.undo(page)); assertEquals(listOf(10L), t.row(14))
+        t.undoOrigin = page
+        t.setRaw(13, Cell(0, 0), 7)                                    // 頁上的操作
+        // 背景同步把別張表（14）換成 ECU 上的值：可以復原，但不是頁上的操作（不記來源）
+        assertTrue(t.loadRows(14, listOf(longArrayOf(30)), undoable = true))
+        assertEquals(14, t.undoTarget)                                 // 一般的復原：最上面那一筆
+        assertEquals(13, t.undoTargetFor(page))                        // 頁的復原：自己的那一筆（跳過別張表的）
+        assertEquals(13, t.undo(page)); assertEquals(listOf(5L), t.row(13)); assertEquals(listOf(30L), t.row(14))
+        assertNull(t.undoTargetFor(page)); assertNull(t.undo(page))    // 頁自己的沒有了：別的一筆都不動
+        assertEquals(listOf(30L), t.row(14))
+        // 其餘紀錄照舊：依序復原回到最初
+        t.undoOrigin = null
+        assertEquals(14, t.undo()); assertEquals(listOf(10L), t.row(14))
+        assertEquals(14, t.undo()); assertEquals(listOf(200L), t.row(14))
+        assertFalse(t.canUndo)
+    }
+
+    /** 頁上改過的表之後又被從外面換了值（同一張表、上面多了一筆不是頁上的紀錄）：頁的復原不能跳過它，要先復原上面那一筆。 */
+    @Test
+    fun undoByOriginDoesNotSkipALaterRecordOfTheSameTable() {
+        val t = open()
+        val page = Any()
+        t.undoOrigin = page
+        t.setRaw(13, Cell(0, 0), 7)
+        assertTrue(t.loadRows(13, listOf(longArrayOf(9)), undoable = true))
+        assertNull(t.undoTargetFor(page)); assertNull(t.undo(page)); assertEquals(listOf(9L), t.row(13))
+        // 之後頁上改的別張表照常可以復原；復原完，更早那一筆（表 13）仍然被上面那一筆擋著
+        t.setRaw(14, Cell(0, 0), 11)
+        assertEquals(14, t.undoTargetFor(page)); assertEquals(14, t.undo(page)); assertEquals(listOf(200L), t.row(14))
+        assertNull(t.undoTargetFor(page)); assertEquals(listOf(9L), t.row(13))
+        // 一般的復原拿掉上面那一筆之後，頁的那一筆才輪得到
+        assertEquals(13, t.undo()); assertEquals(listOf(7L), t.row(13))
+        assertEquals(13, t.undo(page)); assertEquals(listOf(5L), t.row(13))
+        assertFalse(t.canUndo)
+    }
+
+    /** 記來源的是編輯動作（改值、改軸合成的一筆、回到檔案內容）；兩個來源各復原各的；存檔後換基準（rebase）紀錄的來源不變。 */
+    @Test
+    fun editsCarryTheirOriginAndRebaseKeepsIt() {
+        val t = open()
+        val page = Any(); val other = Any()
+        t.undoOrigin = page
+        assertEquals(2, changed(t.editAxis(12, 5, listOf(2), AdjustOp.Set, 1500.0)))    // 兩步合成一筆
+        t.adjust(11, listOf(Cell(0, 2)), AdjustOp.Add, 1.0)                              // 51 → 54
+        t.revert(11)                                                                      // 回到檔案內容：也是頁上的操作
+        t.undoOrigin = other
+        t.setRaw(14, Cell(0, 0), 10)
+        t.rebase(TuneFile.parse(t.toXml()))
+        assertFalse(t.hasChanges)
+        assertEquals(14, t.undoTargetFor(other)); assertEquals(11, t.undoTargetFor(page))
+        assertEquals(11, t.undo(page)); assertEquals(54L, t.row(11)[2])
+        assertEquals(11, t.undo(page)); assertEquals(51L, t.row(11)[2])
+        assertEquals(12, t.undo(page)); assertEquals(listOf(1000L, 2000L, 3000L, 4000L, 5000L), t.row(12))
+        assertNull(t.undo(page)); assertEquals(listOf(10L), t.row(14))
+        assertEquals(14, t.undo(other)); assertEquals(listOf(200L), t.row(14))
+        assertFalse(t.canUndo)
+    }
+
     @Test
     fun savingRewritesOnlyWhatChanged() {
         val t = open()

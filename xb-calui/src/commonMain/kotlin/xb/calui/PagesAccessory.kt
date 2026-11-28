@@ -144,10 +144,12 @@ internal fun QsWizardPage(host: CalHost, title: String, onBack: () -> Unit) {
             }
             Note(s("cal_qsw_enable_note"))
             Pill(s("Next_Arrow"), fuel != null && down != null, Modifier.testTag("qsw.next")) {
+                // 下一步會先開快排總開關：整組（29、9、10）存不了的話，連總開關都先不開
+                host.groupBlocked(listOf(29, 9, 10))?.let { msg.text = it; return@Pill }
                 step = 3
                 // 進步驟 3：快排總開關打開寫進 ECU
                 val opt = D1(host, 29)
-                if (opt.present) report(host, msg, opt.setRaw(opt.raw or 1L))
+                if (opt.present) report(host, msg, opt.setMasked(1L, 1L))
             }
         } else {
             Card(title = s(if (step == 3) "Step3_GearUpThreshold" else "Step4_GearDownThreshold")) {
@@ -162,12 +164,15 @@ internal fun QsWizardPage(host: CalHost, title: String, onBack: () -> Unit) {
                 } else {
                     Pill(s("SaveQBValue"), tension != null, Modifier.testTag("qsw.save")) {
                         if (step == 3 && down == true) { step = 4; return@Pill }
+                        // 三張（29、9、10）要都能寫才存，不然 ECU 只收到一部分
+                        host.groupBlocked(listOf(29, 9, 10))?.let { msg.text = it; return@Pill }
                         val opt = D1(host, 29)
-                        var b = opt.raw
-                        b = if (fuel == true) b or 0x03 else (b or 0x01) and 0x02L.inv()
-                        b = if (tension == true) b or 0x04 else b and 0x04L.inv()
-                        b = if (down == true) b or 0x08 else b and 0x08L.inv()
-                        val rs = listOf(opt.setRaw(b), D1(host, 9).set(ten ?: 0.0), D1(host, 10).set(comp ?: 1000.0))
+                        // 只改快排用的 bit 0～3（其他位元送出時用 ECU 現值）
+                        var b = 0x01L
+                        if (fuel == true) b = b or 0x02
+                        if (tension == true) b = b or 0x04
+                        if (down == true) b = b or 0x08
+                        val rs = listOf(opt.setMasked(b, 0x0FL), D1(host, 9).set(ten ?: 0.0), D1(host, 10).set(comp ?: 1000.0))
                         rs.forEach { report(host, msg, it) }
                         if (rs.none { it is EditResult.Refused }) done = true
                     }

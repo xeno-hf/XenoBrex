@@ -135,7 +135,8 @@ class XTunePackageTest {
             val r = XTunePackage.read(xapk)
             assertContentEquals(k1, r.keys.key1)
             assertContentEquals(k2, r.keys.key2)
-            assertEquals(setOf("ControlFile_S3.dat", "ScaleData.xml"), r.definitions.keys)
+            // 調校檔版型也收（沒開檔直接連 ECU 時用它產生新檔，同 XTune 離線存檔）；其他檔案不收
+            assertEquals(setOf("ControlFile_S3.dat", "ScaleData.xml", "Default_AMX_Template.dat"), r.definitions.keys)
             // 兩個安裝檔放在同一個資料夾裡
             val folder = File(dir, "apks").apply { mkdirs() }
             File(folder, "base.apk").writeBytes(base); File(folder, "split_config.arm64_v8a.apk").writeBytes(split)

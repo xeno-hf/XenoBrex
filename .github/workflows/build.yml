@@ -62,17 +62,68 @@ jobs:
         if: runner.os == 'macOS'
         run: ./gradlew --console=plain :xb-tune:linkDebugTestIosArm64 :xb-crypto:linkDebugTestIosArm64
 
-      # 共用的調校檔核心和加密在 iOS 模擬器裡跑它們自己的測試（加密用標準測試向量，結果要跟電腦版一樣）。
+      # 共用的調校檔核心和加密在 iOS 模擬器裡跑它們自己的測試（加密用標準測試向量，結果要跟電腦版一樣）；
+      # xb-app 跑跟平台無關的那幾支（iPad 的數字格式對照 Java 產生的固定答案）。
       - name: Core tests on the iOS simulator
         if: runner.os == 'macOS'
         run: |
-          ./gradlew --console=plain :xb-tune:iosSimulatorArm64Test :xb-crypto:iosSimulatorArm64Test
+          ./gradlew --console=plain :xb-tune:iosSimulatorArm64Test :xb-crypto:iosSimulatorArm64Test :xb-app:iosSimulatorArm64Test
           # 每個模組至少要真的跑過一個測試（全被略過或沒產生報告就算失敗）
-          for m in xb-tune xb-crypto; do
+          for m in xb-tune xb-crypto xb-app; do
             n=$(grep -ho '<testsuite [^>]*>' $m/build/test-results/iosSimulatorArm64Test/*.xml | awk '{t=$0; sub(/.* tests="/,"",t); sub(/".*/,"",t); k=0; s=$0; if (s ~ / skipped="/) { sub(/.* skipped="/,"",s); sub(/".*/,"",s); k=s }; n+=t-k} END {print n+0}')
             echo "$m: $n tests ran"
             [ "$n" -gt 0 ]
           done
+
+      # iPad 版：連結 XenoBrexKit、編 Swift 進入點、組成 App（實機版與 iOS 模擬器版各一次）。
+      # 再開一台 iOS 模擬器裡的 iPad 裝上去啟動，20 秒後還在跑、截一張圖（放進下面的 artifact）。
+      - name: iPad app
+        if: runner.os == 'macOS'
+        run: |
+          ./xb-ios/app/build.sh device
+          ./xb-ios/app/build.sh sim
+          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for r in sorted(d, reverse=True) if "iOS" in r for x in d[r] if "iPad" in x["name"]))')
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b >/dev/null
+          ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" xb-ios/app/Info.plist)
+          xcrun simctl install "$UDID" xb-ios/build/XenoBrex.app
+          xcrun simctl launch "$UDID" "$ID"
+          sleep 20
+          mkdir -p xb-app/build/shots
+          xcrun simctl io "$UDID" screenshot xb-app/build/shots/ipad-launch.png
+          # launchctl list 會列出沒有 PID 的 job（已結束的也在）：要找到這個 App 的那一列、而且 PID 欄是數字才算還在跑（bundle ID 照字面比對，不當正規表示式）
+          xcrun simctl spawn "$UDID" launchctl list | awk -v id="$ID" 'index($3, "UIKitApplication:" id "[") == 1 && $1 ~ /^[0-9]+$/ { found=1 } END { exit !found }' \
+            || { echo "XenoBrex is not running after launch"; xcrun simctl spawn "$UDID" launchctl list | grep -F "$ID" || true; exit 1; }
+
+      # iPad 版的未簽章 IPA（上一步 build.sh device 建的，實機 arm64）：檔名帶版本，確認壓縮檔完整、兩個執行檔都是實機用的 arm64，算 SHA-256。
+      - name: iPad IPA
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          v=$(grep '^xb.version=' gradle.properties | cut -d= -f2)
+          ipa="XenoBrex-$v-ipad-unsigned.ipa"
+          cp xb-ios/build/XenoBrex.ipa "$ipa"
+          unzip -tq "$ipa"
+          mkdir -p "$RUNNER_TEMP/ipa" && unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
+          app="$RUNNER_TEMP/ipa/Payload/XenoBrex.app"
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$v" ]
+          for bin in "$app/XenoBrex" "$app/Frameworks/XenoBrexKit.framework/XenoBrexKit"; do
+            [ "$(lipo -archs "$bin")" = arm64 ]
+            vtool -show-build "$bin" | grep -Eq 'platform (IOS|2)$'
+          done
+          shasum -a 256 "$ipa" | tee "$ipa.sha256"
+
+      # 沒有簽章：安裝前要用自己的 Apple ID 簽。
+      - name: iPad IPA artifact
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7 (v7.0.2)
+        with:
+          name: XenoBrex-ipad-unsigned
+          path: |
+            XenoBrex-*-ipad-unsigned.ipa
+            XenoBrex-*-ipad-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Shots and test reports
         if: always()

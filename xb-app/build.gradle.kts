@@ -1,4 +1,6 @@
-// xb-app：桌面版（Compose Multiplatform，JVM）。調校檔編輯器；連上 ECU 可即時調校（xb-link）。
+// xb-app：桌面版（Compose Multiplatform，JVM）與 iPad 版（iOS）。調校檔編輯器；連上 ECU 可即時調校（xb-link）。
+// commonMain＝畫面與狀態（兩邊共用）；jvmMain＝桌面視窗、檔案對話框、手機同步伺服器、命令列；
+// iosMain＝iPad 的進入點、文件選擇器、鑰匙圈、POSIX TCP（xb-ios/ 打包成 App）。
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -48,21 +50,38 @@ val versionResource by tasks.registering {
 
 kotlin {
     jvm { compilerOptions.jvmTarget.set(JvmTarget.JVM_17) }
+    // iPad：整個共用層輸出成 XenoBrexKit.framework，給 xb-ios 的 Swift 進入點用
+    listOf(iosArm64(), iosSimulatorArm64()).forEach {
+        it.binaries.framework { baseName = "XenoBrexKit"; isStatic = false }
+    }
+    applyDefaultHierarchyTemplate()
 
     sourceSets {
-        jvmMain {
-            resources.srcDir(versionResource)
+        commonMain {
             // 功能專頁的畫面跟 ReX 共用一份原始碼（xb-calui；各自用自己的 Compose 版本編）
             kotlin.srcDir(rootDir.resolve("xb-calui/src/commonMain/kotlin"))
         }
-        jvmMain.dependencies {
+        commonMain.dependencies {
             implementation(project(":xb-container"))
             implementation(project(":xb-link"))
+            implementation(compose.runtime)
+            implementation(compose.foundation)
+            implementation(compose.ui)
+            implementation(compose.material3)
+        }
+        jvmMain {
+            resources.srcDir(versionResource)
+        }
+        jvmMain.dependencies {
             implementation(project(":xb-sync"))
             // xbrex（命令列）跟桌面版裝在一起，見下面的 --add-launcher
             implementation(project(":xb-cli"))
             implementation(compose.desktop.currentOs)
             implementation(compose.material3)
+        }
+        // 跟平台無關的測試：iOS 模擬器（CI 的 macOS）也跑，對照 Java 產生的固定答案
+        commonTest.dependencies {
+            implementation(kotlin("test"))
         }
         jvmTest.dependencies {
             implementation(kotlin("test"))

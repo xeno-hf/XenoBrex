@@ -2,9 +2,9 @@
 
 [繁體中文](README.md) | English
 
-A desktop tuning tool for aRacer RC X series ECUs (Windows / macOS / Linux): open tune files, view, edit and compare tables, and tune live over the ECU's Wi-Fi.
+A tuning tool for aRacer RC X series ECUs, for the desktop (Windows / macOS / Linux) and the iPad: open tune files, view, edit and compare tables, and tune live over the ECU's Wi-Fi.
 
-**Unofficial** third-party tool, not affiliated with aRacer. It never changes passwords or flashes firmware.
+**Unofficial** third-party tool, not affiliated with aRacer. Changing the tuning password, restoring the stock tune and the QB full flash (experimental, off by default) happen only when you start and confirm them yourself.
 
 ![Map crosshair following live data](docs/screenshots/map-crosshair.png)
 
@@ -12,14 +12,19 @@ A desktop tuning tool for aRacer RC X series ECUs (Windows / macOS / Linux): ope
 
 ## Features
 
-- Open, edit, compare and save tune files (AMX / ASX / AMX2…): add, multiply, set, LINEAR, SMOOTH, undo; raw values can be edited directly
-- Connect to the ECU: the whole calibration is read back and backed up first; edits are written about 1.2 s after you stop and read back to confirm; read/write whole tables; write the whole tune to the ECU; restore from the complete backup verified on this connection
+- Open, edit, compare and save tune files (AMX / ASX / AMX2…): add, subtract, multiply, divide, set, LINEAR, SMOOTH, undo; raw values can be edited directly
+- Connect to the ECU: the whole calibration is read back first, and tuning writes open only after a complete read-back has been backed up (otherwise, with a file open, an "ECU read-only" dialog shows the reason and only offers Disconnect, and a connection made without a file is closed; a connection that drops during the read-back simply fails); edits are written about 1.2 s after you stop and read back to confirm; read/write whole tables; write the whole tune to the ECU; restore from the complete backup verified on this connection
+- Connect to the ECU without opening a tune file: a new tune file is made for the ECU's model and version (from the XTune template you imported; no network needed)
+- Restore the stock tune: gets the stock tune for this vehicle and version from aRacer's official server, writes the whole calibration to the ECU and reads it back to verify; the firmware is not touched, and tables the ECU refuses keep their current values
+- Change the tuning password
+- QB full flash (experimental; switch it on in Settings first): flashes aRacer's official firmware, IO configuration and stock tune into the ECU
 - The map shows where the engine is running (live data from the ECU or from ReX on a phone)
 - Function pages: idle, TPS learning, quick shifter, eBoost, backfire, auto warm-up, auto tune and more (depending on ECU model)
 - Convert to another version or vehicle with the `xbrex convert` command: the target's stock file is downloaded from aRacer's official server as the baseline, and tables that need your decision are listed
 - Sync server for [ReX](https://github.com/xeno-hf/ReX) on a phone: pairing code, encrypted connection; gives ReX tuning packs and receives recordings
 - `.xbx` project files (tune + notes + change log + ECU backups) and `.xbl` ride recordings (inspect and export with `xbrex ride`)
 - Command-line tool `xbrex` (English), installed together with the desktop app: version/vehicle conversion, `.xbl` inspection and export, ECU read-back and backups
+- iPad version: opening and editing files, connecting to the ECU and the ECU-writing functions above are all there; no command-line tool and no phone sync server; definitions can only be imported from an XTune package (keys can also be pasted in Settings), and connection backups go to the XenoBrex folder in the Files app
 - English, Traditional Chinese, Simplified Chinese, Japanese
 
 | Traditional Chinese | Function page |
@@ -30,7 +35,9 @@ A desktop tuning tool for aRacer RC X series ECUs (Windows / macOS / Linux): ope
 
 Download an installer from [Releases](https://github.com/xeno-hf/XenoBrex/releases/latest): Windows `.msi`, macOS (Apple Silicon) `.dmg`, Linux `.tar.gz` (unpack and run `install.sh`).
 
-Or install from source (needs JDK 21):
+iPad (iPadOS 15 or later): download `XenoBrex-<version>-ipad-unsigned.ipa` and sign and install it with your own Apple ID using a tool such as AltStore or Sideloadly; the IPA cannot be installed by opening it directly. You can also build it from source on a Mac: `./xb-ios/app/build.sh device`.
+
+Or install from source (Linux; needs JDK 21):
 
 ```sh
 git clone https://github.com/xeno-hf/XenoBrex.git
@@ -49,7 +56,7 @@ The installers are not signed; Windows and macOS will ask you to allow them on f
 XenoBrex ships no aRacer calibration definition files (ControlFile) or keys; use your own:
 
 - Import them from your own XTune (Android) package (`.xapk` / `.apks`). The files are only read; nothing in the package is run.
-- Or choose a definition folder and paste the keys yourself.
+- Or choose a definition folder (desktop) and paste the keys yourself.
 
 The app does embed a monitoring-channel table (channel names, IDs, scaling, units and default channels) for live display, recording and playback only. It is not a calibration definition file and cannot be opened as one; see [NOTICE.md](NOTICE.md).
 
@@ -61,9 +68,11 @@ XB_DEFINITIONS=sample/definitions ./gradlew :xb-app:run --args="sample/Demo.amx"
 
 ## Safety
 
-- Connecting reads the whole calibration back and saves a backup first. Nothing is written if the tune version or model differs from the ECU; tables the ECU refuses are no longer sent to it (edits to them stay in the file only); you can write back the complete backup verified on this connection.
+- Connecting reads the whole calibration back first; tuning writes (table edits, whole-table writes, Write to ECU, backup restore, factory tune) open only after a complete read-back has been backed up and the backup checked. Nothing is written if the tune version or model differs from the ECU; tables the ECU refuses are no longer sent to it (edits to them stay in the file only); you can write back the complete backup verified on this connection.
 - Changing tables changes how the engine runs. Tune somewhere safe with the vehicle stopped; you are responsible for your settings.
-- **All real-vehicle write and restore paths (live tuning, whole-calibration write, backup restore) are unverified on a real vehicle.** Before first use, confirm your backup and restore flow.
+- **Everything that writes to the ECU (live tuning, whole-calibration write, backup restore, stock tune restore, tuning password change, QB flash) has not been tested on a real vehicle; use it at your own risk.** Before first use, confirm your backup and restore flow.
+- The QB flash erases the ECU and then writes the official firmware and stock tune; the tuning password is expected to go back to the factory 888888 (the app does not check this). If it is interrupted or fails, the ECU may need to be flashed again before it will boot.
+- The iPad version has not been run on a physical iPad and has never been connected to an ECU.
 
 ## Build
 
@@ -85,7 +94,7 @@ Requires JDK 21.
 | `xb-sync` | Sync with ReX |
 | `xb-calui` | Function pages (shared with ReX) |
 | `xb-cli` | Command-line tool `xbrex` |
-| `xb-app` | Desktop app (Compose Multiplatform) |
+| `xb-app` | Desktop and iPad app (Compose Multiplatform); the iPad entry point is in `xb-ios` |
 | `rx-protocol`, `rx-defs`, `rx-session` | Protocol, live channels and sync shared with ReX |
 
 ## License

@@ -13,6 +13,19 @@ enum class Platform(val display: String, val mapTypes: List<String>, val definit
     MGU_SYM("MGU SYM", listOf("AMG"), "SYMGU", "SYMGU"),
     UMA_M9("UMA M9", listOf("AM6"), "UMA_M9", "XECU");
 
+    /**
+     * XTune 安裝檔裡這個平台的調校檔版型，
+     * 沒開檔直接連 ECU 時用它產生新調校檔。沒有版型的平台是 null。
+     */
+    val template: String? get() = when (this) {
+        S3 -> "Default_AMX_Template"
+        X2 -> "Default_AMX2_Template"
+        CYL4 -> "Default_A4X_Template"
+        RZR -> "Default_AZR_Template"
+        SXS -> "Default_ASXS_Template"
+        else -> null
+    }
+
     companion object {
         fun ofMapType(mapType: String): Platform? = entries.firstOrNull { mapType.trim() in it.mapTypes }
 

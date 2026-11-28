@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>io.github.xeno-hf.xenobrex.ipad</string>
+    <key>CFBundleName</key><string>XenoBrex</string>
+    <key>CFBundleDisplayName</key><string>XenoBrex</string>
+    <key>CFBundleExecutable</key><string>XenoBrex</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array><string>en</string><string>zh-Hant</string><string>zh-Hans</string><string>ja</string></array>
+    <key>MinimumOSVersion</key><string>15.0</string>
+    <!-- 只給 iPad：調校表格的畫面需要大螢幕 -->
+    <key>UIDeviceFamily</key><array><integer>2</integer></array>
+    <key>UILaunchScreen</key><dict/>
+    <key>UIRequiresFullScreen</key><true/>
+    <!-- 只用橫向：桌面版的畫面最窄 940 pt，iPad 直向放不下 -->
+    <key>UISupportedInterfaceOrientations~ipad</key>
+    <array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
+    <key>UIViewControllerBasedStatusBarAppearance</key><false/>
+    <key>ITSAppUsesNonExemptEncryption</key><false/>
+    <key>NSLocalNetworkUsageDescription</key><string>XenoBrex connects to your bike's ECU over its WiFi module.</string>
+    <!-- QB 燒錄要好幾分鐘：燒錄期間用最省電的定位讓 App 在背景繼續跑（同 ReX），位置不記錄 -->
+    <key>UIBackgroundModes</key><array><string>location</string></array>
+    <key>NSLocationWhenInUseUsageDescription</key><string>XenoBrex uses location only to keep running in the background while a QB burn is in progress, so the burn is not cut off. Your position is not recorded.</string>
+
+    <!-- 調校檔與 ECU 備份在「檔案」App 看得到，也可以在原處打開 -->
+    <key>UIFileSharingEnabled</key><true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>aRacer tune file</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>public.data</string><string>public.xml</string></array>
+        </dict>
+    </array>
+</dict>
+</plist>

@@ -1,9 +1,12 @@
 package xb.app
 
+import okio.Path.Companion.toOkioPath
+
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import rx.protocol.CanId
@@ -60,7 +63,7 @@ class CloseAndRebaseTest {
             file.writeText("<AMC_File><MAP_Type>AMX</MAP_Type><V_Code>1</V_Code><C_Code>7</C_Code><A_Code>1</A_Code><Table_ID>00_00_10_01</Table_ID><LastSaveTime/><CarNote/><IO_Config/><TableValue>$rows</TableValue></AMC_File>")
             state = AppState(Settings(File(dir, "settings.properties")), defs, File(dir, "no-keys"))
             state.logToFile = false
-            state.ecuBackupDir = File(dir, "backups")
+            state.ecuBackupDir = File(dir, "backups").toOkioPath()
             assertTrue(state.open(file), state.error)
         }
 
@@ -161,7 +164,11 @@ class CloseAndRebaseTest {
 
         override suspend fun receive(): ByteArray? = input.receiveCatching().getOrNull()
 
-        override fun close() { input.close() }
+        /** App（EcuLink.close）關了幾次傳輸。 */
+        @Volatile var closedByApp = 0
+        override fun close() { closedByApp++; input.close() }
+        /** 對方關掉連線：reader 收到 EOF；不算 App 關的。 */
+        fun hangUp() { input.close() }
     }
 
     private fun controller(f: Fixture, wire: Wire): EcuController = EcuController(f.state) { _, _, scope, log ->
@@ -308,6 +315,539 @@ class CloseAndRebaseTest {
                 p.live.writeTable(1)
                 assertEquals(12L, wire.cell(1))
                 assertEquals(LiveTuning.TableState.Synced, p.live.states.value[1])
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+    // ---- iPad 進背景收尾、收尾合併、背景時間到期、QB 保活（Sol 第 2 輪 B1～B5） ----
+
+    @Test fun settleDuringAWholeImageWriteWaitsForItAndReportsEachRequestOnce() = runBlocking {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                wire.pauseBlock = 1
+                ctrl.saveToEcu(this)
+                val writing = assertIs<EcuPhase.Writing>(f.state.ecu)
+                withTimeout(10_000) { wire.paused.await() }
+                val results = ArrayList<Boolean>()
+                ctrl.settleAndDisconnect(this) { results += it }
+                // 收尾中又來一次：合併到同一次，一起回報
+                ctrl.settleAndDisconnect(this) { results += it }
+                // 收尾中按斷線不會打斷寫入
+                ctrl.disconnect(this)
+                assertIs<EcuPhase.Writing>(f.state.ecu)
+                assertEquals(tr("ecu.busyWriting"), f.state.message)
+                // 收尾中的新寫入（整張全寫）不送
+                val writes = wire.writes
+                ctrl.writeTable(this, 1)
+                delay(100)
+                assertEquals(writes, wire.writes)
+                wire.release.complete(Unit)
+                withTimeout(30_000) { while (results.size < 2) delay(5) }
+                delay(200)
+                assertEquals(2, results.size, "每個請求恰好回報一次")
+                assertTrue(wire.amcCompleted)
+                assertNull(f.state.ecu)
+                assertFalse(writing.live.link.open.value)
+                // 整包寫入完成、讀回確認：兩個請求都回報已確認
+                assertEquals(listOf(true, true), results)
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    @Test fun anEditBlockedDuringSettleIsReportedUnconfirmed() = runBlocking {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                assertIs<EcuPhase.Live>(f.state.ecu)
+                val writes = wire.writes
+                val results = ArrayList<Boolean>()
+                ctrl.settleAndDisconnect(this) { results += it }
+                // 收尾已經開始（同一個主執行緒回合）才改：這筆不送，收尾回報未確認。
+                // 直接改表再通知受測的控制器（AppState 自己的 ecuControl 是另一個實例）
+                f.state.tune!!.setRaw(1, Cell(0, 0), 14)
+                ctrl.edited(1)
+                withTimeout(10_000) { while (results.isEmpty()) delay(5) }
+                assertEquals(listOf(false), results)
+                assertEquals(writes, wire.writes)
+                assertEquals(10L, wire.cell(1))
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    @Test fun settleAfterACleanSessionConfirmsAndDisconnects() = runBlocking {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                f.state.tune!!.setRaw(1, Cell(0, 0), 12)
+                ctrl.edited(1)
+                // 還在停手計時就進背景：收尾把它整張送完、讀回確認
+                val results = ArrayList<Boolean>()
+                ctrl.settleAndDisconnect(this) { results += it }
+                withTimeout(10_000) { while (results.isEmpty()) delay(5) }
+                assertEquals(listOf(true), results)
+                assertEquals(12L, wire.cell(1))
+                assertNull(f.state.ecu)
+                assertFalse(p.link.open.value)
+                // 沒有連線時再要求收尾：立刻回報，不會卡住
+                ctrl.settleAndDisconnect(this) { results += it }
+                assertEquals(listOf(true, true), results)
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    @Test fun expiredBackgroundTimeStartsNoFurtherTableAndIsUnconfirmed() = runBlocking {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                assertIs<EcuPhase.Live>(f.state.ecu)
+                f.state.tune!!.setRaw(1, Cell(0, 0), 13)
+                ctrl.edited(1)
+                val writes = wire.writes
+                ctrl.backgroundExpired()
+                val results = ArrayList<Boolean>()
+                ctrl.settleAndDisconnect(this) { results += it }
+                withTimeout(10_000) { while (results.isEmpty()) delay(5) }
+                assertEquals(listOf(false), results)
+                assertEquals(writes, wire.writes, "到期之後不再開始下一張表")
+                assertEquals(10L, wire.cell(1))
+                ctrl.backgroundResumed()
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    @Test fun closeRequestedWhileSettlingWaitsAndCallsBackOnce() = runBlocking {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                wire.pauseBlock = 1
+                ctrl.saveToEcu(this)
+                withTimeout(10_000) { wire.paused.await() }
+                var settled = 0
+                var exited = 0
+                ctrl.settleAndDisconnect(this) { settled++ }
+                assertFalse(ctrl.requestClose(this) { exited++ })
+                wire.release.complete(Unit)
+                withTimeout(30_000) { while (settled == 0 || exited == 0) delay(5) }
+                delay(200)
+                assertEquals(1, settled)
+                assertEquals(1, exited)
+                assertNull(f.state.ecu)
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    @Test fun qbSendsNothingWhenTheKeepAliveDoesNotStart() = runBlocking {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                var stopped = 0
+                ctrl.keepAliveStart = { _, _ -> "denied by test" }
+                ctrl.keepAliveStop = { stopped++ }
+                val id = xb.link.EcuSync.identity(p.link).label()
+                val group = xb.link.QuickBurn.Group(xb.link.QuickBurn.Stage.values().first(), xb.link.QuickBurn.Kind.values().first(),
+                    listOf(byteArrayOf(0x7E, 1, 2, 3)), byteArrayOf(0x7F))
+                ctrl.offerQbForTest(EcuController.QbOffer("synthetic", "fw", "stock", 7, 7, listOf(group), 0, 0, 0, 0, p.link, p.link.generation, id))
+                val sysBefore = wire.sent.count { it.canId == CanId.SYS }
+                ctrl.runQb(this)
+                withTimeout(10_000) { while (f.state.ecu is EcuPhase.Burning) delay(5) }
+                assertSame(p, f.state.ecu, "保活開不起來：回到原本的即時調校")
+                assertEquals(sysBefore, wire.sent.count { it.canId == CanId.SYS }, "一幀 QB 都不能送")
+                assertTrue(f.state.error!!.contains("denied by test"))
+                assertTrue(p.link.open.value)
+                assertEquals(1, stopped)
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    @Test fun preparedQbIsDroppedWhenTheConnectionChanges() = runBlocking {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                val id = xb.link.EcuSync.identity(p.link).label()
+                ctrl.offerQbForTest(EcuController.QbOffer("synthetic", "fw", "stock", 7, 7, emptyList(), 0, 0, 0, 0, p.link, p.link.generation, id))
+                ctrl.disconnect(this)
+                withTimeout(10_000) { while (f.state.ecu != null) delay(5) }
+                assertNull(ctrl.qbOffer, "斷線就清掉準備好的 QB")
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    @Test fun lostTcpDuringLiveTuningLeavesTheConnectedState() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                assertIs<EcuPhase.Live>(f.state.ecu)
+                assertTrue(ctrl.connected)
+                wire.hangUp() // 對方關掉連線（reader 收到 EOF）
+                withTimeout(10_000) { while (f.state.ecu is EcuPhase.Live) delay(5) }
+                assertFalse(ctrl.connected)
+                assertIs<EcuPhase.Failed>(f.state.ecu)
+                // 轉成 Failed 之前已經收線：傳輸被 App 關掉，心跳、讀取、監看都結束，scope 裡不留任何還在跑的工作
+                assertTrue(wire.closedByApp >= 1, "EOF 之後 App 要關掉傳輸")
+                val job = coroutineContext[kotlinx.coroutines.Job]!!
+                val until = System.nanoTime() + 5_000_000_000L
+                while (job.children.any { it.isActive }) {
+                    check(System.nanoTime() < until) { "EOF 之後仍有工作沒結束（心跳？）: ${job.children.filter { it.isActive }.toList()}" }
+                    delay(10)
+                }
+                val sentAfter = wire.sent.size
+                delay(200)
+                assertEquals(sentAfter, wire.sent.size, "EOF 之後不再送任何幀")
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    /** 背景時間用完：停手計時到了也不送（拿到寫入鎖後的交易邊界擋下），功能頁的寫入不開始；讀照常；回前景才恢復。 */
+    @Test fun expiredBackgroundTimeStopsTheDebouncedWriteAndFeatureWrites() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                f.state.tune!!.setRaw(1, Cell(0, 0), 13)
+                ctrl.edited(1)
+                val writes = wire.writes
+                ctrl.backgroundExpired()
+                delay(1_800) // 超過停手時間（1200 ms）
+                assertEquals(writes, wire.writes, "到期之後停手計時也不送")
+                assertEquals(LiveTuning.TableState.Pending, p.live.states.value[1])
+                assertTrue(ctrl.writeRefusal() != null)
+                assertTrue(ctrl.writeAdmission() != null)
+                assertTrue(runCatching { ctrl.liveOperation(p) { } }.isFailure, "功能頁的寫入不開始")
+                ctrl.liveOperation(p, write = false) { } // 讀照常
+                ctrl.backgroundResumed()
+                assertNull(ctrl.writeAdmission())
+                ctrl.edited(1)
+                withTimeout(10_000) { while (wire.cell(1) != 13L) delay(10) }
+                withTimeout(10_000) { while (p.live.states.value[1] != LiveTuning.TableState.Synced) delay(10) }
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    /** 收尾中到期、接著馬上回前景：收尾期間不解除禁止，不會再開始下一張表；收完回報未確認，之後才解除。 */
+    @Test fun resumingWhileSettlingAfterExpiryStartsNothingNew() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                assertIs<EcuPhase.Live>(f.state.ecu)
+                f.state.tune!!.setRaw(1, Cell(0, 0), 14)
+                ctrl.edited(1)
+                val writes = wire.writes
+                val results = ArrayList<Boolean>()
+                ctrl.settleAndDisconnect(this) { results += it }
+                ctrl.backgroundExpired()
+                ctrl.backgroundResumed() // 收尾中：不解除
+                assertTrue(ctrl.writeAdmission() != null)
+                withTimeout(10_000) { while (results.isEmpty()) delay(5) }
+                assertEquals(listOf(false), results)
+                assertEquals(writes, wire.writes, "到期之後不再開始下一張表")
+                // 有沒確認的表：斷線後留下附備份路徑的 Recovery（不是空白畫面）
+                assertIs<EcuPhase.Recovery>(f.state.ecu)
+                ctrl.backgroundResumed()
+                assertNull(ctrl.writeAdmission())
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    /** QB 還在等保活（一幀都沒送）時進背景：照一般收尾，取消燒錄、斷線、回報未確認，保活一定停掉。 */
+    @Test fun settleCancelsAQbStillWaitingForTheKeepAlive() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            var stopped = 0
+            val waiting = CompletableDeferred<Unit>()
+            ctrl.keepAliveStart = { _, _ -> waiting.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+            ctrl.keepAliveStop = { stopped++ }
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                val id = xb.link.EcuSync.identity(p.link).label()
+                ctrl.offerQbForTest(EcuController.QbOffer("synthetic", "fw", "stock", 7, 7, emptyList(), 0, 0, 0, 0, p.link, p.link.generation, id))
+                ctrl.runQb(this)
+                withTimeout(10_000) { waiting.await() }
+                val b = assertIs<EcuPhase.Burning>(f.state.ecu)
+                assertTrue(b.starting)
+                ctrl.disconnect(this).also { assertIs<EcuPhase.Burning>(f.state.ecu) } // 斷線＝取消（下面等它收完）
+                withTimeout(10_000) { while (f.state.ecu != null) delay(5) }
+                // 再連一次，這次改由收尾取消
+                val wire2 = Wire(f.values, f.widths)
+                val ctrl2 = controller(f, wire2)
+                val waiting2 = CompletableDeferred<Unit>()
+                var stopped2 = 0
+                ctrl2.keepAliveStart = { _, _ -> waiting2.complete(Unit); kotlinx.coroutines.awaitCancellation() }
+                ctrl2.keepAliveStop = { stopped2++ }
+                try {
+                    ctrl2.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                    val p2 = assertIs<EcuPhase.Live>(f.state.ecu)
+                    ctrl2.offerQbForTest(EcuController.QbOffer("synthetic", "fw", "stock", 7, 7, emptyList(), 0, 0, 0, 0, p2.link, p2.link.generation, id))
+                    ctrl2.runQb(this)
+                    withTimeout(10_000) { waiting2.await() }
+                    val results = ArrayList<Boolean>()
+                    ctrl2.settleAndDisconnect(this) { results += it }
+                    withTimeout(10_000) { while (results.isEmpty()) delay(5) }
+                    assertEquals(listOf(false), results)
+                    assertNull(f.state.ecu)
+                    assertFalse(p2.link.open.value)
+                    assertEquals(1, stopped2)
+                } finally { close(ctrl2, this, f.state) }
+                assertEquals(1, stopped)
+                assertFalse(p.link.open.value)
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    /** 保活開起來時已經不准寫（等的期間背景時間用完）：送第一幀前重新確認，什麼都不送，回到原本的即時調校。 */
+    @Test fun qbRechecksAdmissionAfterTheKeepAliveStarts() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            ctrl.keepAliveStart = { _, _ -> ctrl.backgroundExpired(); null }
+            ctrl.keepAliveStop = { }
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                val id = xb.link.EcuSync.identity(p.link).label()
+                ctrl.offerQbForTest(EcuController.QbOffer("synthetic", "fw", "stock", 7, 7, emptyList(), 0, 0, 0, 0, p.link, p.link.generation, id))
+                val sysBefore = wire.sent.count { it.canId == CanId.SYS }
+                ctrl.runQb(this)
+                withTimeout(10_000) { while (f.state.ecu !is EcuPhase.Live) delay(5) }
+                assertSame(p, f.state.ecu)
+                assertFalse(p.live.closed, "即時調校沒有被停掉")
+                assertTrue(p.link.calibrationEnabled)
+                assertEquals(sysBefore, wire.sent.count { it.canId == CanId.SYS }, "沒有送出 QB 幀")
+                assertTrue(f.state.error?.contains(tr("ecu.writesStopped")) == true, f.state.error)
+                ctrl.backgroundResumed()
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    private fun qbPlan() = listOf(xb.link.QuickBurn.Group(xb.link.QuickBurn.Stage.FIRMWARE, xb.link.QuickBurn.Kind.KEY, listOf(byteArrayOf(0x50)), byteArrayOf(0x51, 0)))
+    private fun qbFrames(wire: Wire) = wire.sent.count { it.canId == CanId.SYS && it.dlc == 1 && it.u8(0) == 0x50 }
+
+    /**
+     * QB 有計畫、保活開好了、即時調校停了，排在連線鎖後面等的時候背景時間用完：鎖內第一幀的檢查擋下，一幀都不送；
+     * 等的期間一直是可以取消的「準備開始」。即時調校已停，收線轉 Failed。
+     */
+    @Test fun qbQueuedBehindTheLinkIsRefusedAtTheFirstFrame() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+            var holder: kotlinx.coroutines.Job? = null
+            ctrl.keepAliveStop = { }
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                // 保活開好的那一刻，別的操作先佔住連線鎖：QB 會排在它後面
+                val outer: CoroutineScope = this
+                ctrl.keepAliveStart = { _, _ -> holder = outer.launch { p.link.exclusive { entered.complete(Unit); release.await() } }; entered.await(); null }
+                val id = xb.link.EcuSync.identity(p.link).label()
+                ctrl.offerQbForTest(EcuController.QbOffer("synthetic", "fw", "stock", 7, 7, qbPlan(), 0, 0, 0, 0, p.link, p.link.generation, id))
+                ctrl.runQb(this)
+                withTimeout(10_000) { while (!p.live.closed) delay(5) }
+                delay(100)
+                assertTrue(assertIs<EcuPhase.Burning>(f.state.ecu).starting, "排隊等鎖時還沒開始燒")
+                ctrl.backgroundExpired()
+                release.complete(Unit); holder?.join()
+                withTimeout(10_000) { while (f.state.ecu !is EcuPhase.Failed) delay(5) }
+                assertEquals(0, qbFrames(wire))
+                assertFalse(p.link.open.value)
+                assertTrue(f.state.ecuLogLines.any { it.startsWith("QB start:") }, "走到了鎖內的第一幀檢查（不是開始前的檢查）")
+                assertTrue(f.state.ecuLogLines.any { it.startsWith("QB not started:") && it.contains(tr("ecu.writesStopped")) }, f.state.ecuLogLines.takeLast(5).toString())
+                ctrl.backgroundResumed()
+            } finally { release.complete(Unit); close(ctrl, this, f.state) }
+        }
+    }
+
+    /** 同上的排隊期間進背景收尾：收尾取消 QB、斷線、回報未確認；之後放開鎖也一幀都不送。 */
+    @Test fun settleCancelsAQbQueuedBehindTheLink() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+            var holder: kotlinx.coroutines.Job? = null
+            ctrl.keepAliveStop = { }
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                val outer: CoroutineScope = this
+                ctrl.keepAliveStart = { _, _ -> holder = outer.launch { p.link.exclusive { entered.complete(Unit); release.await() } }; entered.await(); null }
+                val id = xb.link.EcuSync.identity(p.link).label()
+                ctrl.offerQbForTest(EcuController.QbOffer("synthetic", "fw", "stock", 7, 7, qbPlan(), 0, 0, 0, 0, p.link, p.link.generation, id))
+                ctrl.runQb(this)
+                withTimeout(10_000) { while (!p.live.closed) delay(5) }
+                delay(100)
+                val results = ArrayList<Boolean>()
+                ctrl.settleAndDisconnect(this) { results += it }
+                withTimeout(10_000) { while (results.isEmpty()) delay(5) }
+                assertEquals(listOf(false), results)
+                assertNull(f.state.ecu)
+                release.complete(Unit); holder?.join()
+                delay(100)
+                assertEquals(0, qbFrames(wire))
+                assertFalse(p.link.open.value)
+            } finally { release.complete(Unit); close(ctrl, this, f.state) }
+        }
+    }
+
+    /** 收尾送最後一張表時排在連線鎖後面，等的期間背景時間用完：那張表一幀都不送、留著沒送，收尾回報未確認。 */
+    @Test fun expiryWhileTheLastTableWaitsForTheLinkSendsNothing() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                f.state.tune!!.setRaw(1, Cell(0, 0), 15)
+                ctrl.edited(1)
+                withTimeout(10_000) { while (p.live.states.value[1] != LiveTuning.TableState.Pending) delay(5) }
+                val holder = launch { p.link.exclusive { entered.complete(Unit); release.await() } }
+                entered.await()
+                val writes = wire.writes
+                val results = ArrayList<Boolean>()
+                ctrl.settleAndDisconnect(this) { results += it }
+                delay(200) // 收尾的 flushAll 已經拿到 LiveTuning 的寫入鎖、排在連線鎖後面
+                ctrl.backgroundExpired()
+                release.complete(Unit); holder.join()
+                withTimeout(10_000) { while (results.isEmpty()) delay(5) }
+                assertEquals(listOf(false), results)
+                assertEquals(writes, wire.writes, "到期之後那張表一幀都沒送")
+                assertTrue(wire.cell(1) != 15L)
+                assertTrue(f.state.ecuLogLines.any { it.contains("not sent (" + tr("ecu.writesStopped")) }, f.state.ecuLogLines.takeLast(5).toString())
+                ctrl.backgroundResumed()
+            } finally { release.complete(Unit); close(ctrl, this, f.state) }
+        }
+    }
+
+    /** 等保活的時候 TCP 被對方關掉：不回到持有死連線的即時調校畫面，關掉傳輸、轉 Failed。 */
+    @Test fun eofWhileQbIsStartingDoesNotLeaveADeadScreen() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            ctrl.keepAliveStop = { }
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                ctrl.keepAliveStart = { _, _ -> wire.hangUp(); withTimeout(5_000) { while (p.link.open.value) delay(5) }; null }
+                val id = xb.link.EcuSync.identity(p.link).label()
+                ctrl.offerQbForTest(EcuController.QbOffer("synthetic", "fw", "stock", 7, 7, qbPlan(), 0, 0, 0, 0, p.link, p.link.generation, id))
+                ctrl.runQb(this)
+                withTimeout(10_000) { while (f.state.ecu !is EcuPhase.Failed) delay(5) }
+                assertEquals(0, qbFrames(wire))
+                assertTrue(wire.closedByApp > 0, "App 關了傳輸")
+                assertFalse(ctrl.connected)
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    /** 斷線途中（校正權限已撤銷、畫面還是 Live）的修改沒送：收尾回報未確認。 */
+    @Test fun anEditAfterCalibrationWasRevokedIsReportedUnconfirmed() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                p.link.disableCalibration()
+                f.state.tune!!.setRaw(1, Cell(0, 0), 16)
+                ctrl.edited(1)
+                val results = ArrayList<Boolean>()
+                ctrl.settleAndDisconnect(this) { results += it }
+                withTimeout(10_000) { while (results.isEmpty()) delay(5) }
+                assertEquals(listOf(false), results)
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    /** 等保活時 EOF、即時調校還有沒確認的表：跟即時調校中斷線一樣收尾——停掉即時調校、關傳輸、轉 Recovery（提示用備份重新連線）。 */
+    @Test fun eofWhileQbIsStartingWithUnconfirmedTablesGoesToRecovery() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            ctrl.keepAliveStop = { }
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                ctrl.keepAliveStart = { _, _ ->
+                    f.state.tune!!.setRaw(1, Cell(0, 0), 17); p.live.onEdited(1)
+                    withTimeout(5_000) { while (!p.live.hasUnsent()) delay(5) }
+                    wire.hangUp(); withTimeout(5_000) { while (p.link.open.value) delay(5) }; null
+                }
+                val id = xb.link.EcuSync.identity(p.link).label()
+                ctrl.offerQbForTest(EcuController.QbOffer("synthetic", "fw", "stock", 7, 7, qbPlan(), 0, 0, 0, 0, p.link, p.link.generation, id))
+                ctrl.runQb(this)
+                withTimeout(10_000) { while (f.state.ecu !is EcuPhase.Recovery) delay(5) }
+                assertTrue(p.live.closed, "即時調校停了（計時與驗證不留著）")
+                assertEquals(0, qbFrames(wire))
+                assertTrue(wire.closedByApp > 0, "App 關了傳輸")
+                assertFalse(ctrl.connected)
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    /** 等保活時 EOF、接著進背景收尾（收尾先取消 QB）：有沒確認的表照樣留下附備份路徑的 Recovery，回報未確認。 */
+    @Test fun eofAndSettleWhileQbIsStartingStillShowRecovery() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            ctrl.keepAliveStop = { }
+            val dead = CompletableDeferred<Unit>()
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                ctrl.keepAliveStart = { _, _ ->
+                    f.state.tune!!.setRaw(1, Cell(0, 0), 18); p.live.onEdited(1)
+                    withTimeout(5_000) { while (!p.live.hasUnsent()) delay(5) }
+                    wire.hangUp(); withTimeout(5_000) { while (p.link.open.value) delay(5) }
+                    dead.complete(Unit)
+                    kotlinx.coroutines.awaitCancellation()   // 保活還沒回來
+                }
+                val id = xb.link.EcuSync.identity(p.link).label()
+                ctrl.offerQbForTest(EcuController.QbOffer("synthetic", "fw", "stock", 7, 7, qbPlan(), 0, 0, 0, 0, p.link, p.link.generation, id))
+                ctrl.runQb(this)
+                withTimeout(5_000) { dead.await() }
+                val results = ArrayList<Boolean>()
+                ctrl.settleAndDisconnect(this) { results += it }
+                withTimeout(10_000) { while (results.isEmpty()) delay(5) }
+                assertEquals(listOf(false), results)
+                val rec = assertIs<EcuPhase.Recovery>(f.state.ecu)
+                assertTrue(rec.message.contains(p.backup.path), rec.message)
+                assertEquals(0, qbFrames(wire))
+                assertFalse(ctrl.connected)
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    /**
+     * 背景時間到期時擋下的修改，之後整包寫入整份讀回一致：不再算未確認，下一次收尾回報已確認、不留 Recovery。
+     * （測試台的 Wire 不套用 AMC 資料，整包寫入只有內容跟 ECU 一樣時讀回才會一致：所以先把擋下的修改改回 ECU 現值再整包寫入。）
+     */
+    @Test fun aVerifiedWholeImageWriteClearsEditsBlockedEarlier() = runBlocking<Unit> {
+        Fixture().use { f ->
+            val wire = Wire(f.values, f.widths); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                assertIs<EcuPhase.Live>(f.state.ecu)
+                ctrl.backgroundExpired()
+                f.state.tune!!.setRaw(1, Cell(0, 0), 15)
+                ctrl.edited(1) // 擋下、沒送
+                ctrl.backgroundResumed()
+                assertEquals(10L, wire.cell(1))
+                f.state.tune!!.setRaw(1, Cell(0, 0), 10) // 改回 ECU 現值（不叫 edited：這一筆也不經即時調校送出）
+                ctrl.saveToEcu(this)
+                withTimeout(30_000) { while (f.state.ecu is EcuPhase.Writing) delay(5) }
+                assertIs<EcuPhase.Live>(f.state.ecu, "${(f.state.ecu as? EcuPhase.Recovery)?.message}")
+                assertTrue(wire.amcCompleted, "真的整包寫過")
+                assertEquals(10L, wire.cell(1))
+                val results = ArrayList<Boolean>()
+                ctrl.settleAndDisconnect(this) { results += it }
+                withTimeout(10_000) { while (results.isEmpty()) delay(5) }
+                assertEquals(listOf(true), results)
+                assertNull(f.state.ecu, "不留 Recovery")
             } finally { close(ctrl, this, f.state) }
         }
     }

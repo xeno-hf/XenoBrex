@@ -2,6 +2,7 @@ package xb.container
 
 import xb.tune.Xml
 import xb.tune.XmlException
+import okio.Path.Companion.toOkioPath
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -79,6 +80,38 @@ class FileSafetyTest {
             }
             SafeFiles.atomicWrite(target.toPath(), validate = { tmp -> OfficialStock.validateStock(tmp.toFile(), OfficialStock.Source.SX2, e, "05_18_10_01", pack, container) }) { it.write(good) }
             assertContentEquals(good, target.readBytes())
+        } finally { dir.deleteRecursively() }
+    }
+
+    /**
+     * 官方原廠檔只讀一次：核對 md5 之後、開檔之前，檔案被換成另一份（同平台、同版本、同 Table_ID，內容不同）——
+     * 用到的還是核對過的那一份，換進來的那一份沒有被讀。
+     */
+    @Test fun theStockThatIsOpenedIsTheOneWhoseChecksumWasChecked() {
+        val dir = Files.createTempDirectory("xb-stock-once-").toFile()
+        try {
+            File(dir, "ScaleData.xml").writeText("<Scales/>")
+            File(dir, "ControlFile_X2.xml").writeText("<Definitions><Parameters/></Definitions>")
+            val pack = DefinitionPack(dir, null as TuneContainer?)
+            val container = TuneContainer("test-one".toByteArray(), "test-two".toByteArray())
+            val name = "SX2_05_18_10_01_v2c72.asx2"
+            fun content(note: String) = """<AMC_File><MAP_Type>ASX2</MAP_Type><V_Code>2</V_Code><C_Code>72</C_Code><A_Code>1</A_Code><Table_ID>05_18_10_01</Table_ID><LastSaveTime/><CarNote>$note</CarNote><IO_Config/><TableValue/></AMC_File>""".toByteArray()
+            val checked = container.encrypt(content("checked"))
+            val swapped = container.encrypt(content("swapped in later"))
+            val file = File(dir, name).apply { writeBytes(checked) }
+            val other = File(dir, "other.asx2").apply { writeBytes(swapped) }
+            val entry = OfficialStock.Entry("test", "", "", name,
+                java.security.MessageDigest.getInstance("MD5").digest(checked).joinToString("") { "%02X".format(it) }, null)
+            var reads = 0
+            // 第一次讀到核對過的內容，之後再讀就是被換掉的內容
+            val fs = object : okio.ForwardingFileSystem(okio.FileSystem.SYSTEM) {
+                override fun source(file: okio.Path): okio.Source = if (reads++ == 0) super.source(file) else super.source(other.toOkioPath())
+            }
+            var kept: ByteArray? = null
+            val opened = OfficialStock.validateStock(file.toOkioPath(), OfficialStock.Source.SX2, entry, "05_18_10_01", pack, container, fs) { kept = it }
+            assertEquals("checked", opened.tune.file.carNote.trim())
+            assertContentEquals(checked, kept)
+            assertEquals(1, reads, "只讀一次")
         } finally { dir.deleteRecursively() }
     }
 
@@ -238,5 +271,37 @@ class FileSafetyTest {
         for (name in listOf("..\\ControlFile_X", "ControlFile_X/evil", ".hidden", "CON")) {
             assertFailsWith<IllegalArgumentException> { XTunePackage.isDefinitionName(name) }
         }
+    }
+
+    /** 沒有 hard link 的檔案系統（FAT）：不退回會覆寫的作法，拒絕存檔、什麼都不建立；既有的同名檔案不動。 */
+    @Test fun noReplaceWithoutHardLinksRefusesAndCreatesNothing() {
+        val dir = Files.createTempDirectory("xb-nolink")
+        try {
+            val noLink: (java.nio.file.Path, java.nio.file.Path) -> Unit = { _, _ -> throw UnsupportedOperationException("no hard links") }
+            fun tmpWith(text: String) = Files.createTempFile(dir, ".xb-", ".tmp").also { Files.writeString(it, text) }
+            // 新名稱：拒絕（不能保證不覆寫），目標不存在、暫存檔留給呼叫端刪
+            val fresh = dir.resolve("a.amx")
+            val t1 = tmpWith("mine")
+            assertFailsWith<SafeFiles.NoAtomicCreateException> { SafeFiles.publishNew(t1, fresh, noLink) }
+            assertFalse(Files.exists(fresh))
+            assertTrue(Files.exists(t1))
+            // 已經有別人的檔案：拒絕，對方的內容不動
+            val taken = dir.resolve("b.amx").also { Files.writeString(it, "theirs") }
+            val t2 = tmpWith("mine")
+            assertFailsWith<java.io.IOException> { SafeFiles.publishNew(t2, taken, noLink) }
+            assertEquals("theirs", Files.readString(taken))
+            // hard link 回報檔案系統錯誤（例如 exFAT 的 EPERM）而目標其實已經在了：照「已存在」拒絕
+            val fsErr: (java.nio.file.Path, java.nio.file.Path) -> Unit = { t, _ -> throw java.nio.file.FileSystemException(t.toString(), null, "Operation not permitted") }
+            assertFailsWith<java.nio.file.FileAlreadyExistsException> { SafeFiles.publishNew(t2, taken, fsErr) }
+            assertEquals("theirs", Files.readString(taken))
+            // 同樣的錯誤、目標不在：當成不支援，不建立
+            val c = dir.resolve("c.amx")
+            assertFailsWith<SafeFiles.NoAtomicCreateException> { SafeFiles.publishNew(t2, c, fsErr) }
+            assertFalse(Files.exists(c))
+            // 支援 hard link 時照常發布
+            val d = dir.resolve("d.amx")
+            SafeFiles.publishNew(t1, d)
+            assertEquals("mine", Files.readString(d))
+        } finally { dir.toFile().deleteRecursively() }
     }
 }

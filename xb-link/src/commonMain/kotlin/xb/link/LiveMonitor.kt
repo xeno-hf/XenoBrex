@@ -38,6 +38,11 @@ class LiveMonitor(
 
     private val lock = Mutex()
     private var table: ChannelTable? = null
+    /**
+     * [table] 是寫給哪一個連線世代的。換了一顆 ECU（世代變了）之後，這份監控設定是上一顆的：不對新的那一顆送停止串流、
+     * 不重送開始、不重寫頻道表（那些幀是照現在的 node 組的，會送到新的那一顆去）。
+     */
+    private var tableGeneration = -1L
     private var defs: List<ChannelDef> = emptyList()
     private var reassembler: BroadcastReassembler? = null
     private var supervisor: Job? = null
@@ -57,6 +62,7 @@ class LiveMonitor(
         if (next.entries == table?.entries && supervisor?.isActive == true) return@withLock 0
         defs = wanted
         table = next
+        tableGeneration = link.generation
         val r = BroadcastReassembler(next.payloadLength) { round -> onRound(round) }
         reassembler = r
         link.onBroadcast = { f -> r.canId = f.canId; r.feed(f) }
@@ -90,6 +96,7 @@ class LiveMonitor(
         var restarts = 0
         while (link.open.value) {
             delay(lossMs / 2)
+            if (link.generation != tableGeneration) return
             if (nowMs() - lastRound < lossMs) { restarts = 0; continue }
             val t = table ?: return
             _hz.value = 0.0
@@ -111,7 +118,7 @@ class LiveMonitor(
     private suspend fun stopLocked() {
         supervisor?.cancelAndJoin(); supervisor = null
         link.onBroadcast = null
-        if (table != null && link.open.value) runCatching { link.ackedWrite(link.rpcFrames.monitorStop()) }
+        if (table != null && link.open.value && link.generation == tableGeneration) runCatching { link.ackedWrite(link.rpcFrames.monitorStop()) }
         table = null; reassembler = null; defs = emptyList()
         _values.value = emptyMap(); _hz.value = 0.0
     }

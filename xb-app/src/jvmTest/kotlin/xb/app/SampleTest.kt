@@ -18,6 +18,8 @@ import org.jetbrains.skia.EncodedImageFormat
 import xb.container.DefinitionPack
 import xb.container.TuneContainer
 import xb.container.TuneIo
+import xb.container.file
+import xb.container.open
 import xb.tune.TuneCompare
 import java.io.File
 import kotlin.test.Test

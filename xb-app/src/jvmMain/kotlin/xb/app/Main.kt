@@ -17,6 +17,7 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 import javax.swing.JFileChooser
+import xb.container.file
 
 private class AwtPicker(private val frame: () -> Frame?) : FilePicker {
     private val extensions = listOf("amx", "asx", "amx2", "asx2", "a4x", "azr", "sxs", "amg", "am6", "xml", "xbx")
@@ -71,7 +72,7 @@ private fun ui(args: Array<String>) = application {
     val state = remember {
         AppState(Settings.default()).also { s ->
             args.firstOrNull()?.let { File(it) }?.takeIf { it.isFile }?.let { s.open(it) }
-            s.phoneSync.restore()
+            (s.phoneSync as PhoneSync).restore()
         }
     }
     var confirmClose by remember { mutableStateOf(false) }

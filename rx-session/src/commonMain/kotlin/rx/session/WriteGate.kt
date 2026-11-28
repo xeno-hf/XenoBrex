@@ -10,11 +10,13 @@ import rx.protocol.Sdo
 
 /**
  * Every outgoing frame passes this allowlist before transmission.
- * Monitoring setup, login, heartbeat and read-only SDO uploads are permitted.
+ * Monitoring setup, login, heartbeat, read-only SDO uploads and IO config reads are permitted.
  * Dashboard controls are limited to MAP / AT / Pit / LC / TC / EB with validated sizes and values.
  * Calibration writes are blocked unless live tuning is started ([calibration]): then only the loaded
  * definition's tables (expedited or block download) and the listed function-page commands pass.
- * Password changes, firmware flashing, whole-image flash writes and other objects are always blocked.
+ * A tuning-password change passes only as the one frame the user confirmed ([allowPasswordChange]), once.
+ * A QB full flash (experimental) passes only as the exact frame sequence of the plan the user confirmed
+ * ([allowSystemSequence]), in order, each frame once. Any other firmware or whole-image write is always blocked.
  */
 class WriteGate(private val deviceType: Int, initialRefusals: Long = 0, calibration: Set<Int>? = null) {
     class Refused(msg: String) : RuntimeException(msg)
@@ -41,6 +43,39 @@ class WriteGate(private val deviceType: Int, initialRefusals: Long = 0, calibrat
     var commands: ((Frame) -> Boolean)? = null
 
     private fun commandAllows(f: Frame) = calibration != null && commands?.invoke(f) == true
+
+    /**
+     * 使用者確認過的改密碼幀（0x680 `{0x88, 0x01, 舊, 新}`）：只放這一幀、只放一次，送出後就清掉。
+     * 不經調校模式；其他改密碼幀照舊擋。
+     */
+    private var passwordChange: ByteArray? = null
+
+    fun allowPasswordChange(f: Frame) {
+        require(f.canId == CanId.SYS && f.dlc == 8 && f.u8(0) == 0x88 && f.u8(1) == 0x01) { "not a password-change frame" }
+        passwordChange = f.data.copyOf()
+    }
+
+    fun revokePasswordChange() { passwordChange = null }
+
+    private fun passwordChangeAllows(f: Frame) = f.canId == CanId.SYS && passwordChange?.contentEquals(f.data) == true
+
+    /**
+     * 使用者確認過的 QB 計畫（0x680 上的系統幀，照順序）：只放清單的下一幀，送出就從清單拿掉；
+     * 順序不對、內容差一個位元組都擋。送完或中止要 [revokeSystemSequence]。null＝沒有（預設）。
+     */
+    private var sequence: ArrayDeque<ByteArray>? = null
+
+    fun allowSystemSequence(frames: List<ByteArray>) {
+        require(frames.isNotEmpty() && frames.all { it.size in 1..8 }) { "bad system sequence" }
+        sequence = ArrayDeque(frames.map { it.copyOf() })
+    }
+
+    fun revokeSystemSequence() { sequence = null }
+
+    /** QB 計畫還剩幾幀沒送（測試與紀錄用）。 */
+    val systemSequenceLeft: Int get() = sequence?.size ?: 0
+
+    private fun sequenceAllows(f: Frame) = f.canId == CanId.SYS && sequence?.firstOrNull()?.contentEquals(f.data) == true
 
     /**
      * 進行中的區塊寫入（0xC6 宣告了物件、sub、長度）。之後只接受這一筆的分段（序號連續、總段數與末段長度照宣告）、
@@ -81,6 +116,8 @@ class WriteGate(private val deviceType: Int, initialRefusals: Long = 0, calibrat
     fun check(f: Frame) {
         val why = reason(f)
         if (why != null) { refusals++; throw Refused("Write gate refused ${f}: $why") }
+        if (passwordChangeAllows(f)) passwordChange = null
+        else if (sequenceAllows(f)) sequence?.removeFirst()
         track(f)
     }
 
@@ -183,8 +220,15 @@ class WriteGate(private val deviceType: Int, initialRefusals: Long = 0, calibrat
             CanId.SYS -> when {
                 commandAllows(f) -> null // 調校模式：每缸 AFR 讀取（62 缸 列）
                 f.dlc == 1 && u(0) == 0x9A -> null
-                f.dlc == 5 && u(0) == 0x88 && u(1) == 0x00 -> null // 登入；0x88 0x01 改密碼不准
-                else -> "0x680 only allows 9A and login (firmware/password commands blocked)"
+                f.dlc == 5 && u(0) == 0x88 && u(1) == 0x00 -> null // 登入
+                passwordChangeAllows(f) -> null // 使用者確認過的那一次改密碼
+                sequenceAllows(f) -> null // 使用者確認過的 QB 計畫的下一幀
+                // 讀 IO 設定（XTune ReadbackIOConfig）：{3C} 問長度與總和、{3E,seq} 讀一區塊，都是讀
+                f.dlc == 1 && u(0) == 0x3C -> null
+                f.dlc == 2 && u(0) == 0x3E -> null
+                // 問校正的長度與總和（{38,C BE16,長度 BE16}，批次讀回的開頭，10/25 實車唯讀讀回用過）：QB 後核對用
+                f.dlc == 5 && u(0) == 0x38 -> null
+                else -> "0x680 only allows 9A, login and IO/calibration header reads (firmware/password commands blocked)"
             }
             // 只放 XTune 每次連線都送的那一句（Start, node 0）；Stop/Reset 等 NMT 一律擋
             CanId.NMT -> if (f.dlc == 2 && u(0) == 0x01 && u(1) == 0x00) null else "NMT only allows Start (01 00)"

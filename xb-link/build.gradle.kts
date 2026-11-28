@@ -42,11 +42,11 @@ tasks.withType<Test>().configureEach {
     }
 }
 
-// ReX 的建置：只用調校流程（EcuSync、LiveTuning，走 SdoPort）。XB 自己的連線（EcuLink、TCP）、監看與整包寫入（Amc）
-// 不編進 ReX，ReX 的每一幀都只能經過它自己的寫入閘門。測試只納入只走 SdoPort 的 LiveTuningSafetyTest；
+// ReX 的建置：只用調校流程（EcuSync、LiveTuning，走 SdoPort）與 QB 的計畫（QuickBurn、Amc 打包）。
+// XB 自己的連線（EcuLink、TCP）、監看與整包寫入（AmcWrite）不編進 ReX，ReX 的每一幀都只能經過它自己的寫入閘門。測試只納入只走 SdoPort 的 LiveTuningSafetyTest；
 // 其他（要 EcuLink／Amc 或 xb-container）只在 XB 跑。iOS 目標的測試不跑。
 if (rootProject.name == "rx") {
-    kotlin.sourceSets.getByName("commonMain").kotlin.exclude("**/EcuLink.kt", "**/Amc.kt", "**/LiveMonitor.kt")
+    kotlin.sourceSets.getByName("commonMain").kotlin.exclude("**/EcuLink.kt", "**/AmcWrite.kt", "**/LiveMonitor.kt")
     kotlin.sourceSets.getByName("jvmMain").kotlin.exclude("**/TcpTransport.kt")
     kotlin.sourceSets.getByName("jvmTest").kotlin.include("**/LiveTuningSafetyTest.kt")
     tasks.matching { it.name.startsWith("ios") && it.name.endsWith("Test") }.configureEach { enabled = false }

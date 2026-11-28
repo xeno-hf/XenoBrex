@@ -10,6 +10,8 @@ import xb.container.SafeFiles
 import xb.container.TuneIo
 import xb.container.TuneOpenException
 import xb.container.XbxProject
+import xb.container.open
+import xb.container.file
 import xb.tune.AdjustOp
 import xb.tune.AxisLookup
 import xb.tune.Cell

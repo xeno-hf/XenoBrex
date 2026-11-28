@@ -18,6 +18,28 @@ class SdoTest {
         assertIs<RpcReply.Nack>(RpcReply.classify(fr(0x581, 0x80, 0, 0, 0, 0, 0, 0, 0x08)))
     }
 
+    /**
+     * 指名別的物件的 abort（上一筆逾時的讀取遲到的回覆）不是這一筆的答案：不理，接著收到自己的回覆照常完成。
+     * 沒指名物件的 abort（實車小讀的樣子）分不出是誰的，當成這一筆失敗；指名自己的當然算。
+     */
+    @Test
+    fun anAbortNamingAnotherObjectIsNotThisReadsReply() {
+        val up = SdoUpload(0x601, 0x3423, 0, block = false)
+        up.start()
+        assertIs<SdoUpload.Step.Wait>(up.onReply(Sdo.abortFrame(0x581, 0x303C, 0, 0x06020000L)))
+        assertIs<SdoUpload.Step.Wait>(up.onReply(Sdo.abortFrame(0x581, 0x3423, 1, 0x06020000L)))
+        val done = up.onReply(fr(0x581, 0x4F, 0x23, 0x34, 0x00, 0x01, 0, 0, 0))
+        assertIs<SdoUpload.Step.Done>(done); assertEquals(1, done.data.single().toInt())
+        // 區塊讀也一樣
+        val blk = SdoUpload(0x601, 0x3423, 0)
+        blk.start()
+        assertIs<SdoUpload.Step.Wait>(blk.onReply(Sdo.abortFrame(0x581, 0x303C, 0, 0x06020000L)))
+        val mine = blk.onReply(Sdo.abortFrame(0x581, 0x3423, 0, 0x06020000L))
+        assertIs<SdoUpload.Step.Failed>(mine); assertEquals(0x3423, mine.abort!!.index)
+        val anon = SdoUpload(0x601, 0x3423, 0, block = false).also { it.start() }.onReply(fr(0x581, 0x80, 0, 0, 0, 0, 0, 0, 0x08))
+        assertIs<SdoUpload.Step.Failed>(anon); assertEquals(0, anon.abort!!.index)
+    }
+
     @Test
     fun xtuneCommandBytes() {
         // CiA 301 命令字（b0 的高 3 位）：小讀 0x40、區塊讀 0xA4（blksize 0x7F）

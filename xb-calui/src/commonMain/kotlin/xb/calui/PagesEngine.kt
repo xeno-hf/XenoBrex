@@ -114,7 +114,8 @@ internal fun AutoTunePage(host: CalHost, title: String, onBack: () -> Unit) {
     val fuel = if (sw.present && sw.raw == 1L) 4 else 1
     val shown = when (tab) { 1 -> 5; 2 -> fuel; else -> null }
     LaunchedEffect(shown, at.raw, host.online) {
-        while (shown != null && host.online && at.raw == 1L) { delay(5000); host.readTables(listOf(shown))?.let { msg.text = it } }
+        // 定時更新走背景同步（不蓋掉還沒送的修改）；使用者按的全讀才整張換
+        while (shown != null && host.online && at.raw == 1L) { delay(5000); host.refreshTables(listOf(shown))?.let { msg.text = it } }
     }
     CalFrame(host, title, listOf(14, 986), listOf(26, 20, 55, 34), onBack, msg, scroll = false, watch = listOf(-41, -2287, -2272, -40), header = {
         Card {
@@ -185,8 +186,8 @@ internal fun AutoTuneProPage(host: CalHost, item: CalItems.Item, title: String, 
     LaunchedEffect(tab, cyl, host.online) {
         while (tab == 2 && host.online) { afr.value = readCylAfr(host, cyl) ?: afr.value; delay(3000) }
     }
-    LaunchedEffect(tab, fuelTable, pro.raw, host.online) {
-        while (tab == 3 && host.online && (pro.raw == 1L || wb.raw == 1L)) { delay(5000); host.readTables(listOf(fuelTable))?.let { msg.text = it } }
+    LaunchedEffect(tab, fuelTable, pro.raw, wb.raw, host.online) {
+        while (tab == 3 && host.online && (pro.raw == 1L || wb.raw == 1L)) { delay(5000); host.refreshTables(listOf(fuelTable))?.let { msg.text = it } }
     }
     val headTitle = when {
         pro.raw == 0L && wb.raw == 0L -> "Pro-AT: Disable"
@@ -458,7 +459,8 @@ internal fun InjectorCalPage(host: CalHost, title: String, onBack: () -> Unit) {
     var intro by remember { mutableStateOf(true) }
     val run = remember { InjCalRun() }
     LaunchedEffect(host.online) {
-        if (host.online && host.has(72)) host.readTables(listOf(72))
+        // 打開頁面時的自動更新走背景同步：不蓋掉表 72 還沒送的修改
+        if (host.online && host.has(72)) host.refreshTables(listOf(72))
         while (host.online) { delay(100); run.tick(host, msg) }
     }
     CalFrame(host, s("JCL_Title"), listOf(72), listOf(26, 25, 33, 29), onBack, msg, watch = listOf(-62, -40, -2287, -195, 789, 22, 35, 236)) {
@@ -573,9 +575,8 @@ private class InjCalRun {
                     val def = host.tune.definition(72); val row = host.rowsOf(72)?.firstOrNull()
                     if (def == null || row == null) { state = 196; return }
                     val values = row.indices.associate { i -> Cell(0, i) to (Convert.rawToPhysical(def, row[i]) + delta).coerceIn(def.min, def.max) }
-                    val r = host.tune.setValues(72, values)
+                    val r = host.editValues(72, values)
                     if (r is xb.tune.EditResult.Refused) { msg.text = r.reason; state = 196; return }
-                    host.edited(72)
                     host.writeTables(listOf(72))?.let { msg.text = it; state = 196; return }
                     report = Report(delta, rpms.average(), tengs.average(), volts.average())
                     step = 12; state = 195

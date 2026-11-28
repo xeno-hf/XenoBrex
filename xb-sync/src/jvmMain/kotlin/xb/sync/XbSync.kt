@@ -17,6 +17,7 @@ import rx.session.sync.SyncWire
 import xb.container.DefinitionPack
 import xb.container.SafeFiles
 import xb.container.XblRide
+import xb.container.open
 import java.io.File
 import java.io.IOException
 import java.io.InputStream

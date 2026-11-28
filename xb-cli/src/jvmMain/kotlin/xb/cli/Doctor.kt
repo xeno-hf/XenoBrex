@@ -2,6 +2,8 @@ package xb.cli
 
 import xb.container.KeyStore
 import xb.container.XbPaths
+import xb.container.read
+import xb.container.installDefinitions
 import java.io.File
 import java.util.Properties
 

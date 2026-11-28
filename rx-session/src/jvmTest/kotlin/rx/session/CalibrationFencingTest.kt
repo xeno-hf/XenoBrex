@@ -96,6 +96,14 @@ class CalibrationFencingTest {
             }
         }
 
+        /** 設了就讓下一次帶交付回呼的送出停在「還沒交付」（回呼還沒叫、一個位元組都沒送），直到它完成：像排在切到 I/O 執行緒之前。 */
+        var dispatch: CompletableDeferred<Unit>? = null
+        val dispatching = CompletableDeferred<Unit>()
+        override suspend fun send(bytes: ByteArray, onDelivering: () -> Unit) {
+            dispatch?.let { d -> dispatch = null; dispatching.complete(Unit); d.await() }
+            onDelivering(); send(bytes)
+        }
+
         override suspend fun receive(): ByteArray? = inbox.receiveCatching().getOrNull()
 
         override fun close() {
@@ -253,6 +261,97 @@ class CalibrationFencingTest {
         assertFailsWith<WriteGate.Refused> { s.write(0x3001, 0, byteArrayOf(1, 2)) }
         assertEquals(0, s.gate.refusals, "the refusal happens before the gate, nothing was sent")
         assertTrue(link.received.none { it.isCalibrationFrame(0x3001) })
+    }
+
+    /**
+     * 寫入的 beforeFirstFrame 在開始幀**交給傳輸的前一刻**才叫（RPC 鎖、送幀鎖都等過之後）：排在別的讀寫後面等的期間不叫。
+     * 它丟例外＝呼叫的人這一刻決定不送：一個幀都沒送（區塊寫入也不送結束傳輸的 abort），例外原樣往外丟；之後照常可以寫，回呼一次寫入只叫一次。
+     */
+    @Test
+    fun aWriteVetoedAtTheHandOverSendsNothing() = runTest {
+        val t = table()
+        val link = ScriptedLink(backgroundScope, t)
+        val s = newSession(ArrayDeque(listOf(link)), t)
+        arm(s)
+        assertTrue(s.enableCalibration(setOf(0x3001), null, s.generation))
+        for (data in listOf(byteArrayOf(1, 2), ByteArray(21) { it.toByte() })) {   // expedited、區塊
+            val e = assertFailsWith<IllegalStateException> { s.write(0x3001, 0, data) { throw IllegalStateException("held") } }
+            assertEquals("held", e.message)
+        }
+        assertTrue(link.received.none { it.isCalibrationFrame(0x3001) }, "no frame for the object, not even an abort")
+        assertFalse(s.gate.blockOpen, "the gate kept a block open for a write that never started")
+
+        // 排在 RPC 鎖後面（前一筆讀取的幀卡在傳輸裡）：還沒輪到，不叫；排隊的時候條件才變，輪到它時看到的是變了之後的
+        var calls = 0
+        var veto = false
+        link.pauseOn = { it.canId == CanId.rpc(1) && it.u8(0) == 0x40 }
+        backgroundScope.launch { runCatching { s.read(0x3001, 0, block = false) } }
+        runCurrent()
+        assertTrue(link.paused.isCompleted, "the read did not reach the barrier")
+        val failure = CompletableDeferred<Throwable?>()
+        backgroundScope.launch { failure.complete(runCatching { s.write(0x3001, 0, byteArrayOf(1, 2)) { calls++; if (veto) throw IllegalStateException("held") } }.exceptionOrNull()) }
+        runCurrent()
+        assertEquals(0, calls, "still queued behind the read")
+        veto = true
+        link.resume()
+        runCurrent()
+        assertEquals("held", failure.await()?.message)
+        assertEquals(1, calls)
+        assertTrue(link.received.none { it.isCalibrationFrame(0x3001) })
+
+        // 鎖都拿到了、幀還沒交付（傳輸還沒輪到它）：也還不叫；交付的那一刻才叫
+        veto = false; calls = 0
+        val d = CompletableDeferred<Unit>(); link.dispatch = d
+        val done = CompletableDeferred<Throwable?>()
+        backgroundScope.launch { done.complete(runCatching { s.write(0x3001, 0, ByteArray(21) { it.toByte() }) { calls++ } }.exceptionOrNull()) }
+        runCurrent()
+        assertTrue(link.dispatching.isCompleted, "the start frame did not reach the transport")
+        assertEquals(0, calls, "not handed over yet")
+        assertTrue(link.received.none { it.isCalibrationFrame(0x3001) })
+        d.complete(Unit)
+        runCurrent(); runCurrent()
+        assertNull(done.await())
+        assertEquals(1, calls, "once per write, on its first frame")
+        assertTrue(link.received.any { it.u8(0) == 0xC6 })
+    }
+
+    /**
+     * 開始幀等傳輸（切到 I/O 執行緒）的期間調校模式被關掉：交付的那一刻再確認一次授權，不送——連線還開著也一樣，一個幀都沒送。
+     */
+    @Test
+    fun aWriteWhoseAuthorizationIsWithdrawnWhileItWaitsForTheTransportIsNotSent() = runTest {
+        val t = table()
+        val link = ScriptedLink(backgroundScope, t)
+        val s = newSession(ArrayDeque(listOf(link)), t)
+        arm(s)
+        for (data in listOf(byteArrayOf(1, 2), ByteArray(21) { it.toByte() })) {   // expedited、區塊
+            assertTrue(s.enableCalibration(setOf(0x3001), null, s.generation))
+            val d = CompletableDeferred<Unit>(); link.dispatch = d
+            val failure = CompletableDeferred<Throwable?>()
+            backgroundScope.launch { failure.complete(runCatching { s.write(0x3001, 0, data) }.exceptionOrNull()) }
+            runCurrent()
+            assertTrue(link.dispatch == null, "the start frame did not reach the transport")
+            s.disableCalibration()
+            d.complete(Unit)
+            runCurrent()
+            assertTrue(failure.await() is WriteGate.Refused, "${failure.await()}")
+            assertTrue(link.received.none { it.isCalibrationFrame(0x3001) }, "nothing was sent, not even an abort")
+            assertFalse(s.gate.blockOpen)
+            assertFalse(link.closed, "the connection stays up")
+        }
+        // 授權沒有被關掉、而是在同一條連線上換成另一份清單（不含這個物件）：等著送的舊幀過的是舊清單的閘門，一樣不送
+        assertTrue(s.enableCalibration(setOf(0x3001), null, s.generation))
+        val d = CompletableDeferred<Unit>(); link.dispatch = d
+        val failure = CompletableDeferred<Throwable?>()
+        backgroundScope.launch { failure.complete(runCatching { s.write(0x3001, 0, byteArrayOf(1, 2)) }.exceptionOrNull()) }
+        runCurrent()
+        assertTrue(link.dispatch == null, "the start frame did not reach the transport")
+        assertTrue(s.enableCalibration(setOf(0x3002), null, s.generation))
+        d.complete(Unit)
+        runCurrent()
+        assertTrue(failure.await() is WriteGate.Refused, "${failure.await()}")
+        assertTrue(link.received.none { it.isCalibrationFrame(0x3001) }, "nothing was sent under the replaced authorization")
+        assertTrue(s.calibrationEnabled)
     }
 
     @Test

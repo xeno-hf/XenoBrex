@@ -75,9 +75,7 @@ private fun RowCurve(host: CalHost, id: Int, labels: List<String>, step: Double,
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         val hi = hiOf?.invoke(sel)?.let { minOf(it, max) } ?: max
         fun set(x: Double) {
-            val r = host.tune.setValues(id, mapOf(Cell(0, sel) to x.coerceIn(min, hi)))
-            if (r is EditResult.Done && r.changed > 0) host.edited(id)
-            report(host, msg, r)
+            report(host, msg, host.editValues(id, mapOf(Cell(0, sel) to x.coerceIn(min, hi))))
         }
         Text(labels.getOrElse(sel) { "$sel" }, color = c.muted, fontSize = 12.sp, modifier = Modifier.width(56.dp))
         Pill("−", en, Modifier.testTag("curve.$id.dec")) { set(vals[sel] - step) }
@@ -433,35 +431,49 @@ internal fun ECvtAtPage(host: CalHost, title: String, onBack: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("0%", "5%", "30%", "70%", "100%").forEachIndexed { i, n -> Pill(n, on = pt == i, modifier = Modifier.weight(1f).testTag("cvt.pt$i")) { pt = if (pt == i) -1 else i } }
             }
-            fun apply(ns: DoubleArray, ne: DoubleArray) {
-                val r1 = host.tune.setValues(startId, ns.indices.associate { Cell(0, it) to ns[it] })
-                val r2 = host.tune.setValues(endId, ne.indices.associate { Cell(0, it) to ne[it] })
-                if (r1 is EditResult.Done && r1.changed > 0) host.edited(startId)
-                if (r2 is EditResult.Done && r2.changed > 0) host.edited(endId)
-                report(host, msg, r1); report(host, msg, r2)
+            /** 按下那一刻的曲線（全讀、背景同步可能剛換過、畫面還沒重組）：從編輯器重取，不拿這次組畫面時的陣列。 */
+            fun curves(): Pair<DoubleArray, DoubleArray>? {
+                val s1 = host.rowsOf(startId)?.firstOrNull()?.takeIf { it.size >= 5 } ?: return null
+                val e1 = host.rowsOf(endId)?.firstOrNull()?.takeIf { it.size >= 5 } ?: return null
+                return DoubleArray(5) { Convert.rawToPhysical(sd, s1[it]) } to DoubleArray(5) { Convert.rawToPhysical(ed, e1[it]) }
+            }
+            fun apply(start: DoubleArray, end: DoubleArray, ns: DoubleArray, ne: DoubleArray) {
+                // 這次會改到的表（起點、終點曲線）都要能寫才改；沒要改的那張不碰（不拿可能過時的值蓋掉它）
+                val touchStart = !ns.contentEquals(start); val touchEnd = !ne.contentEquals(end)
+                host.groupBlocked(listOfNotNull(startId.takeIf { touchStart }, endId.takeIf { touchEnd }))?.let { msg.text = it; return }
+                if (touchStart) {
+                    report(host, msg, host.editValues(startId, ns.indices.associate { Cell(0, it) to ns[it] }))
+                }
+                if (touchEnd) {
+                    report(host, msg, host.editValues(endId, ne.indices.associate { Cell(0, it) to ne[it] }))
+                }
             }
             fun step(left: Boolean, d: Int) {
+                // 起止曲線、最高轉速都在按下時重取
+                val (start, end) = curves() ?: run { msg.text = CalText.format("cal_missing", host.lang, startId); return }
+                val maxRpm = D1(host, 1553).value
                 when (pt) {
-                    0 -> if (left) apply(remap(start, 0, (start[0] + d).coerceAtLeast(2000.0).coerceAtMost(start[4] - 100)), end)
-                         else apply(start, remap(end, 0, (end[0] + d).coerceAtLeast(2000.0).coerceAtMost(start[4] - 100)))
-                    4 -> { val y = (start[4] + d).coerceAtMost(maxRpm).coerceAtLeast(maxOf(start[0], end[0]) + 100); apply(remap(start, 4, y), remap(end, 4, y)) }
+                    0 -> if (left) apply(start, end, remap(start, 0, (start[0] + d).coerceAtLeast(2000.0).coerceAtMost(start[4] - 100)), end)
+                         else apply(start, end, start, remap(end, 0, (end[0] + d).coerceAtLeast(2000.0).coerceAtMost(start[4] - 100)))
+                    4 -> { val y = (start[4] + d).coerceAtMost(maxRpm).coerceAtLeast(maxOf(start[0], end[0]) + 100); apply(start, end, remap(start, 4, y), remap(end, 4, y)) }
                     1, 2, 3 -> {
                         val a = (if (left) start else end).copyOf()
                         var v = (a[pt] + d).toInt()
                         if (v >= a[pt + 1].toInt()) v = a[pt + 1].toInt() - 10 else if (v <= a[pt - 1].toInt()) v = a[pt - 1].toInt() + 10
                         a[pt] = v.toDouble()
-                        if (left) apply(a, end) else apply(start, a)
+                        if (left) apply(start, end, a, end) else apply(start, end, start, a)
                     }
                 }
             }
-            val en = !locked && (host.writable(startId) || !host.online)
+            // 鈕要看它會改的表：起點鈕看起點、終點鈕看終點，100% 點兩張都改
+            fun en(left: Boolean) = !locked && (!host.online || if (pt == 4) host.writable(startId) && host.writable(endId) else host.writable(if (left) startId else endId))
             if (pt in 0..4 && !(host.node == 33 && pt in 1..3)) Card {
                 @Composable fun editor(label: String, v: Double, left: Boolean, tag: String) {
                     Text(label, color = LocalCalColors.current.muted, fontSize = 12.sp)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Pill("−", en, Modifier.testTag("$tag.dec")) { step(left, -50) }
+                        Pill("−", en(left), Modifier.testTag("$tag.dec")) { step(left, -50) }
                         Text(num(v, 0), fontFamily = LocalCalColors.current.digits, fontSize = 22.sp, color = LocalCalColors.current.text, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).testTag("$tag.value"))
-                        Pill("＋", en, Modifier.testTag("$tag.inc")) { step(left, 50) }
+                        Pill("＋", en(left), Modifier.testTag("$tag.inc")) { step(left, 50) }
                     }
                 }
                 if (pt == 4) editor(s("CVT_Max_HP_RPM"), start[4], true, "cvt.hp")
@@ -471,15 +483,17 @@ internal fun ECvtAtPage(host: CalHost, title: String, onBack: () -> Unit) {
             if (host.node == 33) Note(s("cal_cvt_minixx"))
         }
         Pill(s("CVT_Reset"), !locked, Modifier.testTag("cvt.reset")) {
+            // 改之前確認這幾張都能寫（例如同頁正在全寫、清除命令鎖著）：不能寫就整組都不改
+            val targets = listOf(1533, 1534, 1535, 1536, 1553)
+            // 連著 ECU 時五張都要讀得到、能寫，少一張就整組不改（不然只寫進一部分）
+            host.groupBlocked(targets)?.let { msg.text = it; return@Pill }
             val def = host.tune.definition(1577); val rows = host.rowsOf(1577)
             if (def == null || rows == null || rows.size < 4) { msg.text = CalText.format("cal_missing", host.lang, 1577); return@Pill }
             var top = 0.0
             listOf(1533, 1534, 1535, 1536).forEachIndexed { r, id ->
                 val v = rows[r].map { Convert.rawToPhysical(def, it) }
                 top = maxOf(top, v.last())
-                val res = host.tune.setValues(id, v.indices.associate { Cell(0, it) to v[it] })
-                if (res is EditResult.Done && res.changed > 0) host.edited(id)
-                report(host, msg, res)
+                report(host, msg, host.editValues(id, v.indices.associate { Cell(0, it) to v[it] }))
             }
             report(host, msg, D1(host, 1553).set(top + 1000))
         }
@@ -582,6 +596,7 @@ internal fun ECvtMtPage(host: CalHost, title: String, onBack: () -> Unit) {
             TableState(host, gears[sel])
         }
         Pill(s("CVT_Reset"), modifier = Modifier.testTag("mt.reset")) {
+            host.groupBlocked(gears)?.let { msg.text = it; return@Pill }
             gears.forEachIndexed { i, id -> report(host, msg, D1(host, id).set(lo + (hi - lo) * i / 5)) }
         }
     }

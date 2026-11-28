@@ -13,6 +13,7 @@ Download the installer for your system from [Releases](https://github.com/xeno-h
 | Windows | `.msi` | The installer is not signed. When "Windows protected your PC" appears, click "More info" → "Run anyway" |
 | macOS (Apple Silicon) | `.dmg` | If it is blocked the first time, go to System Settings → Privacy & Security and click "Open Anyway" |
 | Linux | `.tar.gz` | Unpack it and run `install.sh` |
+| iPad (iPadOS 15 or later) | `-ipad-unsigned.ipa` | Not signed and cannot be installed by opening it: sign and install it with your own Apple ID using a tool such as AltStore or Sideloadly |
 
 ## 2. Import the definitions and keys
 
@@ -30,7 +31,7 @@ The easiest way is to import them from the **XTune (Android) installer**:
 
 One XTune installer contains the definitions for every model (Mini X, Super X, Mini XX, Super XX…), so you only need to import it once.
 
-If you already have a definitions folder, you can click "Choose definitions folder…" instead, then paste your own keys in Settings → Manage keys….
+On the desktop, if you already have a definitions folder, you can click "Choose definitions folder…" instead, then paste your own keys in Settings → Manage keys…. On the iPad, definitions can only be imported from an XTune package; keys can still be pasted in Settings → Manage keys….
 
 ## 3. Open a tune file
 

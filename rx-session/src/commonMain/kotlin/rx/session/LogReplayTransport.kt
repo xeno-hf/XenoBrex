@@ -25,7 +25,7 @@ class LogReplayTransport(
     private val scope: CoroutineScope,
     private val values: ValueSource,
     private val roundHz: Double = 16.0,
-    private val password: Int = 888888,
+    password: Int = 888888,
     var asleep: Boolean = false,
     private val crankResetAtMs: List<Long> = emptyList(),
     private val resetClearsTable: Boolean = false,
@@ -42,6 +42,10 @@ class LogReplayTransport(
     /** IO Config 讀回。null＝不回應。 */
     private val ioConfig: ByteArray? = null,
 ) : Transport {
+    /** 目前的調校密碼（改密碼成功後換成新的）。 */
+    var password: Int = password
+        private set
+
     private val out = Channel<ByteArray>(Channel.UNLIMITED)
     private val parser = FrameParser(::onFrame)
     private val tableSlots = HashMap<Int, Long>()
@@ -208,6 +212,17 @@ class LogReplayTransport(
         while (pos < 64) { val k = minOf(6, 64 - pos); emit(Frame(reply, byteArrayOf(0x3B, n.toByte()) + block.copyOfRange(pos, pos + k))); pos += k; n++ }
     }
 
+    /**
+     * 小讀「物件不存在」的 abort 帶不帶物件位址。實車沒有這一種的紀錄（只有區塊讀 0x0000 的，分不出來）；
+     * 一般錯誤的那一種實車不帶。false＝重播不帶位址的韌體。
+     */
+    @Volatile var abortEchoesObject = true
+
+    /**
+     * 重播「上一筆逾時的讀取，回覆遲到」：小讀這個物件（鍵＝物件位址）時，先送出這一幀，再回這一筆自己的回覆。用過就拿掉。
+     */
+    val lateReplies = HashMap<Int, Frame>()
+
     /** 重播 RPC／登入無回應、但心跳持續的情境。 */
     @Volatile var rpcSilent = false
 
@@ -221,14 +236,19 @@ class LogReplayTransport(
                 val sub = f.u8(3)
                 if (Sdo.ccs(d0) == Sdo.CCS_BLOCK_UPLOAD || (d0 == 0x80 && blockUp != null)) { onBlockUpload(f, d0, addr, sub); return }
                 if (d0 == 0x40) {
+                    // 上一筆逾時的讀取遲到的回覆：在這一筆的回覆之前到
+                    lateReplies.remove(addr)?.let { emit(it) }
                     val v = od[addr to sub]
                     if (v != null && v.size <= 4 && expeditedOk(addr)) {
                         val d = ByteArray(8); d[0] = (0x43 or ((4 - v.size) shl 2)).toByte()
                         d[1] = addr.toByte(); d[2] = (addr ushr 8).toByte(); d[3] = sub.toByte(); v.copyInto(d, 4)
                         emit(Frame(CanId.rpcReply(deviceType), d)); return
                     }
-                    val code = if (v != null) 0x08000000L else 0x06020000L
-                    emit(Sdo.abortFrame(CanId.rpcReply(deviceType), addr, sub, code)); return
+                    // 一般錯誤的 abort 照實車不帶物件位址（2026-09-20：`80 00 00 00 00 00 00 08`）；物件不存在的帶（[abortEchoesObject] 可關掉）
+                    if (v != null) { emit(Sdo.abortFrame(CanId.rpcReply(deviceType), 0, 0, 0x08000000L)); return }
+                    if (abortEchoesObject) emit(Sdo.abortFrame(CanId.rpcReply(deviceType), addr, sub, 0x06020000L))
+                    else emit(Sdo.abortFrame(CanId.rpcReply(deviceType), 0, 0, 0x06020000L))
+                    return
                 }
                 if (d0 and 3 == 3 && f.dlc == 8) {
                     val n = 4 - ((d0 shr 2) and 3)
@@ -262,9 +282,16 @@ class LogReplayTransport(
                 onIoConfig(f)
             } else if (f.dlc >= 1 && (f.u8(0) == 0x38 || f.u8(0) == 0x3A)) {
                 onTabReadAll(f)
-            } else if (f.dlc == 5 && f.u8(0) == 0x88) {
+            } else if (f.dlc == 5 && f.u8(0) == 0x88 && f.u8(1) == 0x00) {
                 val pw = (f.u8(2) shl 16) or (f.u8(3) shl 8) or f.u8(4)
                 emit(Frame(CanId.LOGIN_REPLY, byteArrayOf(0x89.toByte(), if (pw == password) 0 else 1)))
+            } else if (f.dlc == 8 && f.u8(0) == 0x88 && f.u8(1) == 0x01) {
+                // 真韌體要等關電門存檔才寫進 flash；這個離線重播沒有斷電，換了就一直有效到程式結束。
+                val old = (f.u8(2) shl 16) or (f.u8(3) shl 8) or f.u8(4)
+                val new = (f.u8(5) shl 16) or (f.u8(6) shl 8) or f.u8(7)
+                val ok = old == password
+                if (ok) password = new
+                emit(Frame(CanId.LOGIN_REPLY, byteArrayOf(0x89.toByte(), if (ok) 0 else 1)))
             }
             else -> Unit
         }

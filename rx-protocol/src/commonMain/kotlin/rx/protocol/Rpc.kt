@@ -65,6 +65,17 @@ class Rpc(val deviceType: Int = 1) {
         return Frame(CanId.SYS, byteArrayOf(0x88.toByte(), 0, (password ushr 16).toByte(), (password ushr 8).toByte(), password.toByte()))
     }
 
+    /**
+     * 改調校密碼：0x680 `{0x88, 0x01, 舊 BE24, 新 BE24}`，ECU 回 0x6A0 `{0x89, 狀態}`（0＝成功）。
+     * 格式照 XTune 設定頁「Set_TuningPassword」；密碼是 6 位數字（000000–999999）。
+     */
+    fun changePassword(old: Int, new: Int): Frame {
+        require(old in 0..MAX_PASSWORD && new in 0..MAX_PASSWORD) { "password must be 6 digits" }
+        return Frame(CanId.SYS, byteArrayOf(0x88.toByte(), 1,
+            (old ushr 16).toByte(), (old ushr 8).toByte(), old.toByte(),
+            (new ushr 16).toByte(), (new ushr 8).toByte(), new.toByte()))
+    }
+
     fun sessionOpen(): Frame = Frame(CanId.SESSION, byteArrayOf(0))
     fun sessionClose(): Frame = Frame(CanId.SESSION, byteArrayOf(0))
     fun heartbeat(): Frame = Frame(CanId.HEARTBEAT_APP, byteArrayOf(0x05))
@@ -105,6 +116,13 @@ class Rpc(val deviceType: Int = 1) {
         const val CHAN_TABLE_ADDR = 0x1A00
         const val MAP_SWITCH = 0x2003
         const val EBOOST_OPTION = 0x34CE
+        /** 調校密碼是 6 位數字。 */
+        const val MAX_PASSWORD = 999_999
+        /** 出廠預設的調校密碼。 */
+        const val DEFAULT_PASSWORD = 888_888
+
+        /** 0x6A0 `{0x89, 狀態}` 是不是登入／改密碼的回覆；是的話回狀態（0＝成功），不是回 null。 */
+        fun keyReplyStatus(f: Frame): Int? = if (f.canId == CanId.LOGIN_REPLY && f.dlc >= 2 && f.u8(0) == 0x89) f.u8(1) else null
     }
 }
 

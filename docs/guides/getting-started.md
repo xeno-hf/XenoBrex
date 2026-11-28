@@ -13,6 +13,7 @@
 | Windows | `.msi` | 安裝檔沒有簽章，Windows 跳出「Windows 已保護您的電腦」時，按「其他資訊」→「仍要執行」 |
 | macOS（Apple Silicon） | `.dmg` | 第一次被擋下時，到「系統設定 → 隱私權與安全性」按「強制打開」 |
 | Linux | `.tar.gz` | 解壓後執行 `install.sh` |
+| iPad（iPadOS 15 以上） | `-ipad-unsigned.ipa` | 沒有簽章，不能直接點開安裝：用 AltStore、Sideloadly 等工具以自己的 Apple ID 簽署安裝 |
 
 ## 2. 匯入定義檔和金鑰
 
@@ -30,7 +31,7 @@ XenoBrex 不附 aRacer 的定義檔和金鑰，第一次開啟會看到這個畫
 
 一份 XTune 安裝檔就包含所有型號（Mini X、Super X、Mini XX、Super XX…）的定義檔，只要匯入一次。
 
-如果你手上已經有定義檔資料夾，也可以按「選擇定義檔資料夾…」，再到「設定 → 管理金鑰…」貼上自己的金鑰。
+桌面版如果手上已經有定義檔資料夾，也可以按「選擇定義檔資料夾…」，再到「設定 → 管理金鑰…」貼上自己的金鑰。iPad 版的定義檔只能從 XTune 安裝檔匯入；金鑰一樣可以在「設定 → 管理金鑰…」貼上。
 
 ## 3. 開啟調校檔
 

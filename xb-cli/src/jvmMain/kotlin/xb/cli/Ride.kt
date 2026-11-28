@@ -4,6 +4,7 @@ import xb.container.OfficialStock
 import xb.container.SafeFiles
 import xb.container.XblRide
 import xb.container.XbxException
+import xb.container.open
 import java.io.File
 import java.nio.file.Files
 

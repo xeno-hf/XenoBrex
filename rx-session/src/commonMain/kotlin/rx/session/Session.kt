@@ -68,11 +68,15 @@ interface SessionListener {
  * - 6s 沒有任何幀 → 判定斷線 → 重連
  */
 private const val LOGIN_NO_REPLY = "no reply"
+/** IO 設定最大長度（同 XB 的 EcuLink；實際 MX 是 1820 bytes）。 */
+private const val MAX_IO_CONFIG = 8192
+/** QB 之後的調校密碼：出廠預設（密碼存在韌體區段，QB 清除後重寫）。 */
+private const val DEFAULT_PASSWORD_AFTER_QB = 888888
 
 class Session(
     private val connect: suspend () -> Transport,
     table: ChannelTable,
-    private val password: Int?,
+    password: Int?,
     private val scope: CoroutineScope,
     val deviceType: Int = 1,
     private val nanoTime: () -> Long = ::monotonicNanos,
@@ -88,6 +92,9 @@ class Session(
      */
     private val dashSwitches: Set<DashFn> = emptySet(),
 ) : SdoPort {
+    /** 登入用的調校密碼；[changePassword] 成功後換成新的，之後重連用新的登入。 */
+    @Volatile private var password: Int? = password
+
     /** 目前的頻道表；[tableFor] 可能在連線判別平台後換掉。 */
     @Volatile var table: ChannelTable = table; private set
 
@@ -138,6 +145,8 @@ class Session(
         val sendNmtStart: Boolean = true,
         /** 調校寫入每一步等 ECU 回應的時間（同 XB 的 EcuLink）。 */
         val calWriteTimeoutMs: Long = 1500,
+        /** 改密碼等 0x6A0 回覆的時間。 */
+        val passwordReplyMs: Long = 1500,
     )
 
     class Stats {
@@ -216,6 +225,8 @@ class Session(
 
     suspend fun stop() {
         revokeCalibration("session stopped")
+        // 先關連線（叫醒卡在 send／receive 的 I/O），再等連線迴圈結束：不然卡住的 I/O 會讓 cancelAndJoin 一直等
+        kotlinx.atomicfu.locks.synchronized(calLock) { transport }?.close()
         job?.cancelAndJoin()
         job = null
         kotlinx.atomicfu.locks.synchronized(calLock) { transport }?.close()
@@ -304,19 +315,21 @@ class Session(
             }
             return ok
         }
-        // 平台判別：ECU 開機／常態心跳 0x700|node。最多等 1.5 s，沒聽到就沿用 deviceType（MX 舊行為）。
-        if (!platformSeen) withTimeoutOrNull(1500) { while (!platformSeen) delay(50) }
-        if (!platformSeen) event("No ECU heartbeat yet; assuming node 0x${node.hex(2)}")
-        tableFor?.invoke(_platform.value)?.let { next ->
-            if (kotlinx.atomicfu.locks.synchronized(tableLock) { (next.entries != table.entries).also { if (it) table = next } }) {
-                reassembler = BroadcastReassembler(next.payloadLength) { r -> onRound(r) }
-                event("Channel table for ${_platform.value?.label ?: "node 0x${node.hex(2)}"}: ${next.entries.size} ch")
-            }
-        }
-        armChecked(withTable = true)
+        // 第一次武裝也在收尾範圍內：失敗時一樣先關連線，叫醒卡在送出的心跳
         try {
+            // 平台判別：ECU 開機／常態心跳 0x700|node。最多等 1.5 s，沒聽到就沿用 deviceType（MX 舊行為）。
+            if (!platformSeen) withTimeoutOrNull(1500) { while (!platformSeen) delay(50) }
+            if (!platformSeen) event("No ECU heartbeat yet; assuming node 0x${node.hex(2)}")
+            tableFor?.invoke(_platform.value)?.let { next ->
+                if (kotlinx.atomicfu.locks.synchronized(tableLock) { (next.entries != table.entries).also { if (it) table = next } }) {
+                    reassembler = BroadcastReassembler(next.payloadLength) { r -> onRound(r) }
+                    event("Channel table for ${_platform.value?.label ?: "node 0x${node.hex(2)}"}: ${next.entries.size} ch")
+                }
+            }
+            armChecked(withTable = true)
             while (true) {
                 delay(timing.superviseTickMs)
+                if (holding) { lastAnyRx = maxOf(lastAnyRx, nowMs() - timing.linkDeadMs / 2); lastArm = nowMs(); lastFragment = nowMs(); continue }
                 // 串流中換頻道表（功能專頁要的即時變數）：取走請求並生效在同一把鎖裡；換解碼、通知、重寫頻道表在鎖外
                 val changed = kotlinx.atomicfu.locks.synchronized(tableLock) {
                     pendingTable?.also { pendingTable = null }?.takeIf { it.entries != table.entries }?.also { table = it }
@@ -349,6 +362,8 @@ class Session(
                 }
             }
         } finally {
+            // 先關連線（叫醒卡在 send／receive 的心跳、讀取），外層 coroutineScope 才等得到它們結束
+            t.close()
             heartbeat.cancel(); reader.cancel()
         }
     }
@@ -401,10 +416,10 @@ class Session(
      * 所有送出的唯一出口：先過寫入閘門。
      * 心跳和 arm 在不同協程送，要串行化：不然 TCP 寫入可能交錯，離線重播 的 FrameParser 也會被兩條執行緒同時餵而炸掉。
      */
-    private suspend fun send(f: Frame) = sendLock.withLock {
+    private suspend fun send(f: Frame, onDelivering: (() -> Unit)? = null) = sendLock.withLock {
         gate.check(f)
         val t = transport ?: throw IOException("not connected")
-        t.send(f.encode())
+        if (onDelivering != null) t.send(f.encode(), onDelivering) else t.send(f.encode())
         stats.txFrames++
         val ts = nanoTime()
         val logged = ShareExport.redactSecrets(f) // 錄製／同步不保存登入密碼
@@ -423,6 +438,12 @@ class Session(
 
     /** [readObject] 的本體，呼叫者須已持有 [rpcLock]。 */
     private suspend fun readObjectLocked(index: Int, sub: Int, block: Boolean = true, timeoutMs: Long = 1500): Result<Pair<ByteArray, String>> =
+        try { readObjectNow(index, sub, block, timeoutMs) }
+        catch (e: CancellationException) { throw e }
+        // 送出時連線剛好關了（斷線、寫入期限、改密碼沒回覆後主動關線）：照宣告的回失敗，不讓例外逸出到呼叫端的協程
+        catch (e: Exception) { Result.failure(e) }
+
+    private suspend fun readObjectNow(index: Int, sub: Int, block: Boolean, timeoutMs: Long): Result<Pair<ByteArray, String>> =
         run {
             if (transport == null) return@run Result.failure(IOException("not connected"))
             val up = SdoUpload(rpc.rpcId, index, sub, block)
@@ -460,13 +481,35 @@ class Session(
         data class Aborted(val abort: Sdo.Abort) : WriteResult
         data class Error(val reason: String) : WriteResult
         data class Unverified(val platform: String) : WriteResult
+        /**
+         * 要開的功能跟 ECU 上的另一個開關衝突（[Session.MustBeOff]），沒有送出任何寫入幀。
+         * [on]＝true：物件 [index] 讀到開著；false：確認不了它關著（[why] 是讀取的結果）。
+         */
+        data class Conflict(val index: Int, val on: Boolean, val why: String? = null) : WriteResult
     }
 
-    /** 切 MAP 檔位（1-3）。免登入。 */
-    suspend fun setMap(mapNo: Int): WriteResult = rpcLock.withLock {
+    /**
+     * 開某顆儀表鈕之前要確認在 ECU 上關著的開關（[setDash] 的 mustBeOff）：物件 [index] 第 0 列。
+     * [mask]＝null：整格要是 0；否則第一個 byte 的那幾個位元要是 0（其餘位元不管）。
+     */
+    class MustBeOff(val index: Int, val mask: Int? = null)
+
+    /**
+     * 切 MAP 檔位（1-3）。免登入。[expectGeneration]：給了就綁定那條連線（按下按鈕時的 [generation]）——
+     * 排隊等 RPC 鎖的期間斷過線、換了 ECU 就不寫（同 [setDash]），寫入幀也只送到那條連線。
+     */
+    suspend fun setMap(mapNo: Int, expectGeneration: Long? = null): WriteResult = rpcLock.withLock {
         if (transport == null) return@withLock WriteResult.Error("not connected")
+        val bound = expectGeneration?.let { g ->
+            kotlinx.atomicfu.locks.synchronized(calLock) { transport?.takeIf { generation == g }?.let { CalOp(generation, it) } }
+                ?: run { event("MAP: the connection changed, nothing written"); return@withLock WriteResult.Error("the connection changed") }
+        }
         unverifiedDash("MAP", Rpc.MAP_SWITCH)?.let { return@withLock it }
-        sendWriteLocked(rpc.mapSwitch(mapNo)).also { event("MAP→$mapNo: ${it.describe()}") }
+        val written = try { sendWriteLocked(rpc.mapSwitch(mapNo), bound = bound) } catch (e: ConnectionChanged) {
+            event("MAP: the connection changed, nothing written")
+            return@withLock WriteResult.Error("the connection changed")
+        }
+        written.also { event("MAP→$mapNo: ${it.describe()}") }
     }
 
     /**
@@ -474,9 +517,23 @@ class Session(
      * - AT：開關看 bit0；TC／Pit／LC：看值＝1。這四顆照 XTune 整 byte 寫 0/1。
      * - 物件依平台而定（Super XX 的 AT 是 a1500），見 [rx.protocol.DashTable]。
      * [on]=null＝依 ECU 讀回的狀態反轉（不拿畫面上的即時通道推，避免狀態對不上時切反）。
+     * [expectGeneration]：給了就綁定那條連線（[generation]）——拿到 RPC 鎖時、讀完現值之後都要還是它，
+     * 寫入幀也只送到那條連線（送幀鎖裡再比一次）；換了就什麼都不寫，回 [WriteResult.Error]（即時調校排進來的儀表操作用）。
+     * [onSend]：寫入幀**確定要交給傳輸送出的前一刻**叫一下（[Transport.send] 的交付前回呼：已經拿到送幀鎖、過了連線檢查；
+     * 可能在 I/O 執行緒上，只能做執行緒安全、不掛起的事）。沒被叫就返回＝這次一幀都沒寫（已經是要的狀態、讀不到、連線換了、平台未驗證、有衝突）。
+     * 它丟例外＝呼叫的人這一刻決定不送（例如即時調校那邊別的操作先鎖了這張表）：這一幀不送，例外原樣往外丟。
+     * [mustBeOff]：這次會把功能**打開**（ECU 上原本關著）的時候，先逐一讀這幾個開關；有一個開著、或確認不了它關著，
+     * abort 沒指名物件、或指名別的物件（別的讀取遲到的回覆），都不能當成它不存在，照確認不了處理。
+     * 讀和寫在同一把 RPC 鎖裡，中間不會插進這個 App 的別的讀寫。關掉、或本來就開著的時候不讀它們。
      */
-    suspend fun setDash(fn: DashFn, on: Boolean?): WriteResult = rpcLock.withLock {
+    suspend fun setDash(
+        fn: DashFn, on: Boolean?, expectGeneration: Long? = null, onSend: (() -> Unit)? = null, mustBeOff: List<MustBeOff> = emptyList(),
+    ): WriteResult = rpcLock.withLock {
         if (transport == null) return@withLock WriteResult.Error("not connected")
+        val bound = expectGeneration?.let { g ->
+            kotlinx.atomicfu.locks.synchronized(calLock) { transport?.takeIf { generation == g }?.let { CalOp(generation, it) } }
+                ?: run { event("${fn.name}: the connection changed, nothing written"); return@withLock WriteResult.Error("the connection changed") }
+        }
         unverifiedDash(fn.name, rpc.dashIndex(fn))?.let { return@withLock it }
         val cur = readObjectLocked(rpc.dashIndex(fn), 0, block = false).getOrElse { e ->
             val r = if (e is SdoAbortException) WriteResult.Aborted(e.abort) else WriteResult.Error("read before write failed: ${e.message}")
@@ -492,8 +549,42 @@ class Session(
             fn == DashFn.EB -> if (want) old or 0x01 else old and 0xFE
             else -> if (want) 1 else 0
         }
-        if (next == old) return@withLock WriteResult.Ack.also { event("${fn.name} already ${if (want) "on" else "off"} (0x${old.hex(2)})") }
-        sendWriteLocked(rpc.dashWrite(fn, next)).also {
+        // 讀到的現值是不是綁定的那條連線的：讀的途中換了就不寫（讀到的可能是另一顆 ECU）
+        fun moved() = bound != null && (generation != bound.generation || transport !== bound.transport)
+        if (moved()) {
+            event("${fn.name}: the connection changed during the read, nothing written")
+            return@withLock WriteResult.Error("the connection changed")
+        }
+        // 已經是要的狀態（照各鈕的開／關判斷，不只比整個 byte）：不寫
+        if (want == isOn || next == old) return@withLock WriteResult.Ack.also { event("${fn.name} already ${if (want) "on" else "off"} (0x${old.hex(2)})") }
+        // 這次會把功能打開：衝突的開關要先確認關著（[mustBeOff]），否則不寫
+        if (want) for (m in mustBeOff) {
+            val read = readObjectLocked(m.index, 0, block = false)
+            val e = read.exceptionOrNull()
+            // 這顆 ECU 沒有這個物件：沒有東西開著。abort 要指名這個物件才算（遲到的別筆回覆、沒指名物件的都不算）
+            if (e is SdoAbortException && e.abort.code == 0x06020000L && e.abort.index == m.index && e.abort.sub == 0) continue
+            val bytes = read.getOrNull()?.first
+            val why = when {
+                e is SdoAbortException -> e.abort.toString()
+                e != null -> e.message ?: "read failed"
+                bytes == null || bytes.isEmpty() -> "read returned 0 bytes"
+                else -> null
+            }
+            val conflictOn = why == null && (if (m.mask == null) bytes!!.any { it.toInt() != 0 } else (bytes!![0].toInt() and m.mask) != 0)
+            if (why != null || conflictOn) {
+                event("${fn.name}: not turned on, 0x${m.index.hex(4)} ${if (conflictOn) "is on" else "is not confirmed off ($why)"}, nothing written")
+                return@withLock WriteResult.Conflict(m.index, conflictOn, why)
+            }
+        }
+        if (want && mustBeOff.isNotEmpty() && moved()) {
+            event("${fn.name}: the connection changed during the read, nothing written")
+            return@withLock WriteResult.Error("the connection changed")
+        }
+        val written = try { sendWriteLocked(rpc.dashWrite(fn, next), bound = bound, onDelivering = onSend) } catch (e: ConnectionChanged) {
+            event("${fn.name}: the connection changed, nothing written")
+            return@withLock WriteResult.Error("the connection changed")
+        }
+        written.also {
             event("${fn.name} ${if (want) "on" else "off"} (0x${old.hex(2)}→0x${next.hex(2)}): ${it.describe()}")
         }
     }
@@ -519,13 +610,36 @@ class Session(
         is WriteResult.Aborted -> abort.toString()
         is WriteResult.Error -> "error: $reason"
         is WriteResult.Unverified -> "not verified on $platform"
+        is WriteResult.Conflict -> "conflict: 0x${index.hex(4)} ${if (on) "is on" else "not confirmed off ($why)"}"
     }
 
     /** 送一個已過閘門的 expedited download，等 WriteAck(0x60) 或 Abort(0x80)。須在 rpcLock 內呼叫。 */
-    private suspend fun sendWriteLocked(f: Frame, op: CalOp? = null): WriteResult {
+    /** [sendBound]：連線換了，這一幀沒送。 */
+    private class ConnectionChanged : IOException("the connection changed")
+
+    /** 只送到 [op] 綁定的那條連線（不要求調校模式開著；照樣過閘門）。代號或連線換了就不送，丟 [ConnectionChanged]。 */
+    private suspend fun sendBound(f: Frame, op: CalOp, onDelivering: (() -> Unit)? = null) = sendLock.withLock {
+        kotlinx.atomicfu.locks.synchronized(calLock) {
+            if (generation != op.generation || transport !== op.transport) throw ConnectionChanged()
+            gate.check(f)
+        }
+        // 真的交給系統送出前（iOS 是切到 I/O 執行緒、占住 fd 之後）再比一次：檢查之後才換了連線，這一幀也不送
+        op.transport.send(f.encode()) {
+            if (generation != op.generation || transport !== op.transport) throw ConnectionChanged()
+            onDelivering?.invoke()
+        }
+        stats.txFrames++
+        val ts = nanoTime()
+        listeners.forEach { it.onFrame(ts, RxRaw.DIR_TX, ShareExport.redactSecrets(f)) }
+    }
+
+    private suspend fun sendWriteLocked(
+        f: Frame, op: CalOp? = null, onDelivered: () -> Unit = {}, bound: CalOp? = null, onDelivering: (() -> Unit)? = null,
+    ): WriteResult {
         val addr = f.u8(1) or (f.u8(2) shl 8); val sub = f.u8(3)
         drainReplies()
-        if (op != null) sendCal(f, op) else send(f)
+        if (op != null) sendCal(f, op, onDelivered = onDelivered)
+        else if (bound != null) { sendBound(f, bound, onDelivering); onDelivered() } else { send(f, onDelivering); onDelivered() }
         val reply = awaitReply(timing.ackTimeoutMs) {
             when (val r = RpcReply.classify(it)) {
                 is RpcReply.WriteAck -> r.addr == addr && r.sub == sub
@@ -546,6 +660,11 @@ class Session(
     @Volatile private var calibrationObjects: Set<Int>? = null
     /** 調校模式下放行的命令幀（[WriteGate.commands]）。 */
     @Volatile private var calibrationCommands: ((Frame) -> Boolean)? = null
+    /**
+     * 調校授權的版本：每次開調校模式、收回授權都加一（拿著 calLock 改、讀）。一筆調校操作綁定開始時的版本（[CalOp.authorization]）：
+     * 同一條連線上授權被換成另一份清單（先關再開、直接再開一次），等著送的舊幀過的是舊清單的閘門——版本不同就不送。
+     */
+    private var calibrationVersion = 0L
 
     /**
      * 連線代號：每次 TCP 連上、斷線、換平台都會變。開調校模式時要帶開始讀回時的代號，
@@ -565,6 +684,7 @@ class Session(
             else {
                 calibrationObjects = objects.toSet()
                 calibrationCommands = commands
+                calibrationVersion++
                 gate.calibration = calibrationObjects
                 gate.commands = calibrationCommands
                 true
@@ -593,28 +713,78 @@ class Session(
     }
 
     /** 一筆調校操作開始時綁定的連線：之後每一幀只送到這條連線，代號變了就不送。 */
-    private class CalOp(val generation: Long, val transport: Transport)
+    private class CalOp(val generation: Long, val transport: Transport, val authorization: Long = -1L)
 
     /** 調校模式開著、連著、登入成功時，綁定目前的連線；否則回 null。 */
     private fun captureCal(): CalOp? = kotlinx.atomicfu.locks.synchronized(calLock) {
         val t = transport
-        if (t == null || calibrationObjects == null || !_loggedIn.value) null else CalOp(generation, t)
+        if (t == null || calibrationObjects == null || !_loggedIn.value) null else CalOp(generation, t, calibrationVersion)
     }
 
     /**
      * 調校操作的送出口：檢查授權、過閘門、選連線三件事跟斷線／換平台／收回互斥，只送到 [op] 綁定的那條連線。
      * [cleanup]＝true（結束未完成的區塊寫入用）時不要求授權還開著，但連線換了就不送。
      */
-    private suspend fun sendCal(f: Frame, op: CalOp, cleanup: Boolean = false) = sendLock.withLock {
-        kotlinx.atomicfu.locks.synchronized(calLock) {
+    /**
+     * [onDelivered]：檢查都過了之後交給傳輸層，由它在確定要寫進 socket 的前一刻叫（在送幀鎖裡，見 [Transport.send]）。
+     * 在那之前丟出的例外、被取消（包括排在切到 I/O 執行緒之前）都表示這一幀確定沒送。
+     *
+     * **交付點再確認一次**：上面的檢查之後，傳輸還要切到 I/O 執行緒才真的寫；這段期間連線可能換了、調校模式可能被關掉
+     * （[disableCalibration]、斷線收回授權）。在交付前回呼裡再看一次綁定的連線與授權（同 [sendBound]），不行就不送、丟同樣的例外。
+     */
+    private suspend fun sendCal(f: Frame, op: CalOp, cleanup: Boolean = false, onDelivered: () -> Unit = {}) = sendLock.withLock {
+        // 拿著 calLock 呼叫
+        fun stillAllowed() {
             if (generation != op.generation || transport !== op.transport) throw IOException("the connection changed")
             if (!cleanup && calibrationObjects == null) throw WriteGate.Refused("calibration writes are off")
+            // 授權換過一份（同一條連線上重開調校模式）：這一幀過的是舊清單的閘門
+            if (!cleanup && calibrationVersion != op.authorization) throw WriteGate.Refused("calibration authorization changed")
+        }
+        kotlinx.atomicfu.locks.synchronized(calLock) {
+            stillAllowed()
             gate.check(f)
         }
-        op.transport.send(f.encode())
+        op.transport.send(f.encode()) {
+            kotlinx.atomicfu.locks.synchronized(calLock) { stillAllowed() }
+            onDelivered()
+        }
         stats.txFrames++
         val ts = nanoTime()
         listeners.forEach { it.onFrame(ts, RxRaw.DIR_TX, ShareExport.redactSecrets(f)) }
+    }
+
+    /**
+     * 目前這條連線綁成一筆操作（QB、改密碼用）：要連著、已登入；[expectGeneration]≠null 時還要等於目前的連線代號
+     * （使用者確認時看到的那條連線）。不符合回原因。
+     */
+    private fun bindNow(expectGeneration: Long?): Any = kotlinx.atomicfu.locks.synchronized(calLock) {
+        val t = transport
+        when {
+            t == null -> "not connected"
+            !_loggedIn.value -> "not logged in"
+            expectGeneration != null && expectGeneration != generation -> "the ECU connection changed"
+            else -> CalOp(generation, t)
+        }
+    }
+
+    private fun sameConnection(op: CalOp): Boolean = kotlinx.atomicfu.locks.synchronized(calLock) { generation == op.generation && transport === op.transport }
+
+    /**
+     * QB、改密碼的送出口：只送到 [op] 綁定的那條連線（同 [sendCal]，但不看調校授權）、過的是開始時那個閘門 [g]。
+     * 連線換了（斷線重連、換平台）就不送，丟 [IOException]——檢查兩次：過閘門前，和傳輸確定要寫進 socket 的前一刻（[onDelivering] 在那之後才叫）。
+     */
+    private suspend fun sendBound(f: Frame, op: CalOp, g: WriteGate, onDelivering: () -> Unit = {}) = sendLock.withLock {
+        // 拿著 calLock 呼叫
+        fun same() { if (generation != op.generation || transport !== op.transport) throw IOException("the ECU connection changed") }
+        kotlinx.atomicfu.locks.synchronized(calLock) { same(); g.check(f) }
+        op.transport.send(f.encode()) {
+            kotlinx.atomicfu.locks.synchronized(calLock) { same() }
+            onDelivering()
+        }
+        stats.txFrames++
+        val ts = nanoTime()
+        val logged = ShareExport.redactSecrets(f) // 錄製／同步不保存密碼
+        listeners.forEach { it.onFrame(ts, RxRaw.DIR_TX, logged) }
     }
 
     private fun revokeCalibration(why: String) = kotlinx.atomicfu.locks.synchronized(calLock) { revokeLocked(why) }
@@ -623,6 +793,7 @@ class Session(
         val was = calibrationObjects != null
         calibrationObjects = null
         calibrationCommands = null
+        calibrationVersion++
         gate.calibration = null
         gate.commands = null
         if (was) event("Calibration writes off ($why)")
@@ -639,7 +810,13 @@ class Session(
      * 只在調校模式、物件在准寫清單裡才送；每一幀照樣過 [WriteGate]。ECU abort 丟 [SdoAbortException]，逾時丟 [IOException]。
      * 不自動讀回；要確認就再 [read]（xb-link 的 LiveTuning 會讀回）。
      */
-    override suspend fun write(index: Int, sub: Int, data: ByteArray): Unit = rpcLock.withLock {
+    override suspend fun write(index: Int, sub: Int, data: ByteArray): Unit = write(index, sub, data) {}
+
+    /**
+     * [beforeFirstFrame]：開始幀過了授權、閘門、連線檢查之後交給傳輸層，由它在確定要寫進 socket 的前一刻叫（[Transport.send] 的交付前回呼）——
+     * RPC 鎖、送幀鎖都等過了，切到 I/O 執行緒之後。丟例外＝不送（一個幀都沒送，也不送結束區塊寫入的 abort），例外原樣往外丟。
+     */
+    override suspend fun write(index: Int, sub: Int, data: ByteArray, beforeFirstFrame: () -> Unit): Unit = rpcLock.withLock {
         val op = captureCal() ?: throw if (transport == null) IOException("not connected") else WriteGate.Refused("calibration writes are off")
         val allowed = calibrationObjects ?: throw WriteGate.Refused("calibration writes are off")
         if (index !in allowed) throw WriteGate.Refused("object 0x${index.hex(4)} is not in the calibration set")
@@ -647,8 +824,10 @@ class Session(
         val dl = SdoDownload(rpc.rpcId, index, sub, data)
         drainReplies()
         var finished = false
+        // 開始幀交給傳輸了（呼叫端的最後確認過了之後才記）：沒交出去就沒有要結束的傳輸
+        var started = false
         try {
-            sendCal(dl.start(), op)
+            sendCal(dl.start(), op, onDelivered = { beforeFirstFrame(); started = true })
             while (true) {
                 val f = awaitReply(timing.calWriteTimeoutMs) { it.canId == CanId.rpcReply(node) }
                 if (f == null) {
@@ -671,7 +850,8 @@ class Session(
             // 重連後一切重來（調校授權也會收回）
             // 結束幀送出後閘門已不算「進行中」，但 ECU 的最後確認還沒到也算沒結束
             // 只動這筆交易綁定的那條連線，不碰換上來的新連線
-            if (!finished && !dl.expedited) withContext(NonCancellable) {
+            // 開始幀沒交給傳輸（交付前被否決、被閘門擋下、排隊時被取消、連線換了）：ECU 那邊沒有這筆交易，不送 abort
+            if (started && !finished && !dl.expedited) withContext(NonCancellable) {
                 runCatching { sendCal(Sdo.abortFrame(rpc.rpcId, index, sub, 0x05040000L), op, cleanup = true) }
                     .onFailure { event("Abort not sent after an unfinished block write; dropping the connection"); runCatching { op.transport.close() } }
             }
@@ -682,16 +862,28 @@ class Session(
     /**
      * 功能專頁的命令：送一個組好的 SDO expedited 寫入幀（8 bytes，見 xb-tune CalCommands.sdoFrame），等 0x60 或 abort。
      * 只在調校模式、幀在命令清單裡才送（[WriteGate]）。回 null＝ECU 收下，否則原因。不重送。
+     * 送出前就被拒（沒連線、調校模式關著、不在命令清單、閘門擋下）也回原因；要分辨「確定沒送」用 [calCommandOrNotSent]。
      */
-    suspend fun calCommand(data: ByteArray): String? = rpcLock.withLock {
-        val op = captureCal() ?: return@withLock if (transport == null) "not connected" else "calibration writes are off"
+    suspend fun calCommand(data: ByteArray): String? = try { calCommandOrNotSent(data) } catch (e: CalCommandNotSent) { e.message }
+
+    /** [calCommandOrNotSent] 在送出前就拒絕：命令確定沒送出，ECU 沒動。 */
+    class CalCommandNotSent(reason: String) : IllegalStateException(reason)
+
+    /**
+     * 同 [calCommand]，但送出前的拒絕丟 [CalCommandNotSent]；回傳（null 或原因）一律表示命令已交給傳輸。
+     * [onDelivered] 在命令交給傳輸的那一刻叫：在那之前結束的（任何例外、被取消）都表示命令確定沒送。
+     * 「命令＋重讀」（清除學習值）用：確定沒送就不重讀、不丟掉待送的修改。
+     */
+    suspend fun calCommandOrNotSent(data: ByteArray, onDelivered: () -> Unit = {}): String? = rpcLock.withLock {
+        val op = captureCal() ?: throw CalCommandNotSent(if (transport == null) "not connected" else "calibration writes are off")
         val f = Frame(rpc.rpcId, data)
-        if (!gate.allows(f)) return@withLock "command not allowed"
-        when (val r = try { sendWriteLocked(f, op) } catch (e: WriteGate.Refused) { return@withLock "command not allowed" }) {
+        if (!gate.allows(f)) throw CalCommandNotSent("command not allowed")
+        when (val r = try { sendWriteLocked(f, op, onDelivered) } catch (e: WriteGate.Refused) { throw CalCommandNotSent("command not allowed") }) {
             WriteResult.Ack -> null.also { event("Cal command ${data.hexLower()}: ACK") }
             is WriteResult.Aborted -> r.abort.toString().also { event("Cal command ${data.hexLower()}: $it") }
             is WriteResult.Error -> r.reason.also { event("Cal command ${data.hexLower()}: $it") }
             is WriteResult.Unverified -> "not verified"
+            is WriteResult.Conflict -> "conflict"
         }
     }
 
@@ -710,6 +902,216 @@ class Session(
         withTimeoutOrNull(timeoutMs) { while (out.size < count) replies.receive().let { if (it.canId == reply && match(it.data)) out += it.data } }
         if (out.size < count) throw IOException("0x${canId.hex(3)}: ${out.size}/$count replies in $timeoutMs ms")
         out
+    }
+
+    /**
+     * 有一筆金鑰操作（改密碼、或登入）沒等到回覆的那條 TCP 連線；null＝沒有。記的是傳輸本身，不是 [generation]：同一條 TCP 上世代也會變
+     * （晚到的平台心跳），遲到的回覆還是會從這條 TCP 進來。改密碼沒回覆的，那條連線在 [changePassword] 裡就被關掉了，之後重連的是新的 TCP；
+     * 登入沒回覆的不主動關（照原本的重新武裝與重連節奏），但那條 TCP 上不再改密碼。
+     */
+    @Volatile private var passwordUncertainOn: Transport? = null
+
+    /** [changePassword] 的結果。 */
+    sealed interface PasswordChange {
+        /** ECU 回了成功：新密碼生效，之後重連用它登入。 */
+        data object Changed : PasswordChange
+        /** 確定沒改：這一幀沒送出去，或 ECU 明確回了拒絕。 */
+        class NotChanged(val reason: String) : PasswordChange
+        /** 這一幀交給連線了，但沒等到這條連線上的回覆：ECU 可能已經改了、也可能沒有。不重送；之後登入仍用舊密碼。 */
+        class Unknown(val reason: String) : PasswordChange
+    }
+
+    /**
+     * 改調校密碼（XTune 設定頁「調校密碼」同一個指令，見 [Rpc.changePassword]）。只在已登入時送；寫入閘門只放這一幀一次。不重送。
+     * [expectGeneration]：使用者開確認框時的連線代號（[generation]）——之後斷過線、換了 ECU 就不送（[PasswordChange.NotChanged]）。
+     * 這一幀只送到開始時那條連線，回覆也只認那條連線上的。
+     *
+     * 忘了新密碼只能整顆 QB 燒錄回預設 888888。呼叫端送出前要讓使用者確認這兩點。
+     */
+    suspend fun changePassword(old: Int, new: Int, expectGeneration: Long? = null): PasswordChange = rpcLock.withLock {
+        val op = when (val b = bindNow(expectGeneration)) { is CalOp -> b; else -> return@withLock PasswordChange.NotChanged(b as String) }
+        // 這條 TCP 上一次改密碼沒等到回覆（[PasswordChange.Unknown]）：那個回覆可能晚到，回覆裡只有狀態、分不出是哪一次的——
+        // 再送一次的話，晚到的「成功」會被當成這一次的。那條連線已經被關掉、正在重連；重連好（新的 TCP、重新登入）才能再改
+        if (passwordUncertainOn === op.transport)
+            return@withLock PasswordChange.NotChanged("an earlier login or password change on this connection got no reply; disconnect and connect again first")
+        val f = try { rpc.changePassword(old, new) } catch (e: IllegalArgumentException) { return@withLock PasswordChange.NotChanged("the password must be 6 digits") }
+        val g = gate
+        // 交給傳輸了（確定要寫進 socket）：在那之前結束的都是確定沒送
+        var delivered = false
+        g.allowPasswordChange(f)
+        val result: PasswordChange = try {
+            drainReplies()
+            sendBound(f, op, g) { delivered = true }
+            val status = awaitReply(timing.passwordReplyMs) { Rpc.keyReplyStatus(it) != null }?.let(Rpc::keyReplyStatus)
+            when {
+                // 等回覆的時候連線換了：收到的（或沒收到）不是那條連線的回覆
+                !sameConnection(op) -> PasswordChange.Unknown("the ECU connection changed before the reply")
+                status == null -> PasswordChange.Unknown("no reply")
+                status == 0 -> PasswordChange.Changed
+                else -> PasswordChange.NotChanged("rejected (status $status)")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val why = if (e is WriteGate.Refused) "not allowed" else e.message ?: e::class.simpleName ?: "error"
+            if (delivered) PasswordChange.Unknown(why) else PasswordChange.NotChanged("not sent: $why")
+        } finally {
+            g.revokePasswordChange()
+        }
+        if (result == PasswordChange.Changed) password = new
+        if (result is PasswordChange.Unknown) {
+            // 不確定的回覆之後，這條 TCP 不再用：關掉它、讓連線迴圈重連。遲到的回覆只會到這條舊的 TCP，
+            // 不會被重新武裝的登入、或下一次改密碼當成自己的回覆（三者的回覆長得一樣）。重連後用舊密碼登入，登不進去使用者就知道已經改了
+            passwordUncertainOn = op.transport
+            runCatching { op.transport.close() }
+        }
+        event("Tuning password change: " + when (result) {
+            PasswordChange.Changed -> "ok"
+            is PasswordChange.NotChanged -> result.reason
+            is PasswordChange.Unknown -> "sent, result unknown (${result.reason})"
+        })
+        result
+    }
+
+    /**
+     * 讀 ECU 的 IO 設定（XTune 任務 17「ReadbackIOConfig」，同 XB 的 EcuLink.readIoConfig）：0x680 `{3C}` → `{3D,00,_,_,長度BE16,總和BE16}`；
+     * 再依序 `{3E,seq}` → `{3F,01,seq,區塊數,4B}`＋`{3F,n,6B}…`（一區塊 64 bytes），收滿長度後核對總和。
+     * 用版型做新調校檔時寫進檔頭的 IO_Config。唯讀，不改 ECU；只在已登入時送。讀不到或總和不對丟例外。
+     */
+    suspend fun readIoConfig(): ByteArray = rpcLock.withLock {
+        if (transport == null) throw IOException("not connected")
+        check(_loggedIn.value) { "not logged in" }
+        fun sys(vararg b: Int) = Frame(CanId.SYS, ByteArray(b.size) { b[it].toByte() })
+        suspend fun reply(first: Int, match: (Frame) -> Boolean = { true }): Frame =
+            awaitReply(timing.passwordReplyMs) { it.canId == CanId.LOGIN_REPLY && it.dlc >= 2 && it.u8(0) == first && match(it) }
+                ?: throw IOException("IO config: no reply")
+        drainReplies()
+        send(sys(0x3C))
+        val h = reply(0x3D)
+        check(h.dlc >= 8 && h.u8(1) == 0) { "IO config refused" }
+        val length = (h.u8(4) shl 8) or h.u8(5)
+        val sum = (h.u8(6) shl 8) or h.u8(7)
+        check(length in 1..MAX_IO_CONFIG) { "IO config length $length" }
+        val out = ArrayList<Byte>(length + 64)
+        var seq = 0
+        while (out.size < length) {
+            check(seq < 256) { "IO config: too many blocks" }
+            send(sys(0x3E, seq))
+            val first = reply(0x3F)
+            check(first.dlc >= 3 && first.u8(1) != 0) { "IO config error ${if (first.dlc >= 3) first.u8(2) else -1}" }
+            check(first.u8(1) == 1 && first.u8(2) == seq && first.dlc == 8) { "IO config: unexpected block header" }
+            val want = first.u8(3) * 64
+            check(want in 4..MAX_IO_CONFIG) { "IO config: bad block size" }
+            for (i in 4 until 8) out += first.data[i]
+            var got = 4
+            var n = 2
+            while (got < want) {
+                val f = reply(0x3F) { it.u8(1) == n }
+                for (i in 2 until f.dlc) out += f.data[i]
+                got += f.dlc - 2; n++
+            }
+            seq++
+        }
+        val bytes = ByteArray(length) { out[it] }
+        val check = bytes.fold(0) { a, b -> (a + (b.toInt() and 0xFF)) and 0xFFFF }
+        check(check == sum) { "IO config checksum mismatch" }
+        event("IO config: $length bytes")
+        bytes
+    }
+
+    /**
+     * QB 整顆燒錄（實驗功能）的一組系統幀：依序送 [frames]（0x680），等第一個符合 [isReply] 的 0x6A0 回覆，[accepted] 才往下。
+     * 計畫怎麼組、回覆怎麼判在 xb-link 的 QuickBurn（XB 用同一份），這裡只負責照順序送、照規則等。
+     */
+    class SysGroup(val label: String, val frames: List<ByteArray>, val timeoutMs: Long,
+                   val isReply: (Frame) -> Boolean, val accepted: (Frame) -> Boolean, val settleMs: Long = 0)
+
+    /** ECU 回報的長度與總和（IO：`{3C}`；校正：`{38,C,長度}`）。 */
+    class DataHeader(val size: Int, val checksum: Int)
+
+    /** QB 進行中：監看迴圈不重新武裝、不判斷斷線（ECU 在 bootloader 裡不廣播），心跳照送（同 XB）。 */
+    @Volatile private var holding = false
+
+    /** [quickBurn] 一幀都沒送就結束（沒連線、連線換了、開始前被否決）：ECU 沒動。 */
+    class QbNotStarted(reason: String) : IOException(reason)
+
+    /**
+     * QB 整顆燒錄：先收回調校授權，寫入閘門只放 [groups] 全部的幀、照順序、各一次（[WriteGate.allowSystemSequence]），
+     * 每組等 ECU 確認才往下；沒回覆或被拒就停（已送出的不會復原，ECU 可能停在 bootloader，要再燒一次）。
+     * 燒完等 ECU 用新內容開機，在同一條線上讀回 IO 與校正（[cCode]、[calLength]）的長度與總和交給呼叫端核對。
+     * 之後調校密碼是出廠的 888888：重新武裝改用它登入。只在已登入時開始。期間其他讀寫都停。
+     *
+     * **整份燒錄綁定開始時那條連線**：[expectGeneration]≠null 時要等於目前的連線代號（準備計畫時的那條連線；之後斷過線、換了 ECU 就不開始）。
+     * 開始之後每一幀只送到那條連線（[sendBound]），每組的回覆收到之後也再確認還是那條連線；中途斷線重連，剩下的幀不會送到新連線上，
+     * 丟例外（韌體燒完、ECU 自己重開機時連線不會斷，那不算換連線；重開之後不另外確認 ECU 的身分）。
+     * [beforeFirstFrame]：第一幀確定要寫進 socket 的前一刻叫（可能在 I/O 執行緒）；丟例外＝不開始。
+     * 一幀都沒送就結束的丟 [QbNotStarted]，這時連線狀態不動。
+     */
+    suspend fun quickBurn(groups: List<SysGroup>, cCode: Int, calLength: Int, paceMs: Long = 4, expectGeneration: Long? = null,
+                          beforeFirstFrame: () -> Unit = {},
+                          progress: (Int, Int) -> Unit = { _, _ -> }): Pair<DataHeader, DataHeader> = rpcLock.withLock {
+        require(groups.isNotEmpty() && groups.all { it.frames.isNotEmpty() }) { "empty QB plan" }
+        val op = when (val b = bindNow(expectGeneration)) { is CalOp -> b; else -> throw QbNotStarted(b as String) }
+        revokeCalibration("QB")
+        val g = gate
+        g.allowSystemSequence(groups.flatMap { it.frames })
+        holding = true
+        // 第一幀交給傳輸了：在那之前結束的都是一幀都沒送
+        var started = false
+        // 寫入卡住（對端不收、送出緩衝滿了）由傳輸層的寫入期限處理（JVM 的 TcpTransport、iOS 的 SO_SNDTIMEO）：超過期限就關線，
+        // 卡住的那一幀丟例外，燒錄以失敗結束——燒錄中監看迴圈不判斷斷線（[holding]），不能靠它
+        try {
+            event("QB start: ${groups.size} groups, ${groups.sumOf { it.frames.size }} frames")
+            for ((i, grp) in groups.withIndex()) {
+                val at = "${grp.label} (group ${i + 1}/${groups.size})"
+                drainReplies()
+                for (d in grp.frames) {
+                    try {
+                        if (started) sendBound(Frame(CanId.SYS, d), op, g)
+                        else sendBound(Frame(CanId.SYS, d), op, g) { beforeFirstFrame(); started = true }
+                    } catch (e: CancellationException) { throw e
+                    } catch (e: Exception) { throw IOException("QB stopped at $at: ${e.message ?: e::class.simpleName}") }
+                    if (paceMs > 0) delay(paceMs)
+                }
+                val r = awaitReply(grp.timeoutMs) { grp.isReply(it) }
+                // 等回覆的時候連線換了：收到的不是那顆 ECU 的回覆，不往下送
+                if (!sameConnection(op)) throw IOException("QB stopped at $at: the ECU connection changed")
+                r ?: throw IOException("No reply to $at")
+                if (!grp.accepted(r)) throw IOException("The ECU refused $at: ${r.data.hexLower()}")
+                progress(i + 1, groups.size)
+                if (grp.settleMs > 0) delay(grp.settleMs)
+            }
+            g.revokeSystemSequence()
+            password = DEFAULT_PASSWORD_AFTER_QB
+            event("QB: ${groups.size} groups acknowledged")
+            delay(1500)
+            header(byteArrayOf(0x3C), 0x3D, op, g) to
+                header(byteArrayOf(0x38, (cCode ushr 8).toByte(), cCode.toByte(), (calLength ushr 8).toByte(), calLength.toByte()), 0x39, op, g)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!started) throw QbNotStarted(e.message ?: e::class.simpleName ?: "error")
+            throw e
+        } finally {
+            g.revokeSystemSequence()
+            holding = false
+            // 送過東西：ECU 換了內容重新開機（或停在 bootloader），登入狀態沒了，監看迴圈會重新武裝、重新登入；調校要重新讀回。
+            // 一幀都沒送就不動連線狀態
+            if (started) {
+                _loggedIn.value = false
+                newGeneration("QB")
+            }
+        }
+    }
+
+    private suspend fun header(request: ByteArray, reply: Int, op: CalOp, g: WriteGate): DataHeader {
+        drainReplies()
+        sendBound(Frame(CanId.SYS, request), op, g)
+        val r = awaitReply(timing.passwordReplyMs) { it.canId == CanId.LOGIN_REPLY && it.dlc >= 8 && it.u8(0) == reply }
+        if (!sameConnection(op)) throw IOException("the ECU connection changed")
+        r ?: throw IOException("No reply to 0x${request[0].toInt().and(0xFF).hex(2)}")
+        check(r.u8(1) == 0) { "Header request refused: ${r.data.hexLower()}" }
+        return DataHeader((r.u8(4) shl 8) or r.u8(5), (r.u8(6) shl 8) or r.u8(7))
     }
 
     private fun drainReplies(): List<Frame> = buildList { while (true) add(replies.tryReceive().getOrNull() ?: break) }
@@ -754,14 +1156,16 @@ class Session(
         val hs = drainReplies()
         if (hs.isNotEmpty()) event("Handshake reply ${hs.size} frames: " + hs.take(6).joinToString(" | ") { "${it.canId.hex(3)}:${it.data.hexLower()}" })
 
-        if (password != null) {
+        val pw = password
+        if (pw != null) {
             _state.value = SessionState.Arming("login")
-            send(rpc.login(password))
-            val reply = awaitReply(600) { it.canId == CanId.LOGIN_REPLY }
-            stats.lastLogin = when {
-                reply == null -> LOGIN_NO_REPLY
-                reply.dlc >= 2 && reply.u8(1) == 0 -> "ok"
-                else -> "rejected (status ${if (reply.dlc >= 2) reply.u8(1) else -1})"
+            send(rpc.login(pw))
+            // 只認登入的回覆（0x6A0 `{89,狀態}`）：同一個通道上別的回覆不能當成登入成功（同 XB 的 EcuLink.connect）
+            val reply = awaitReply(600) { Rpc.keyReplyStatus(it) != null }
+            stats.lastLogin = when (val status = reply?.let(Rpc::keyReplyStatus)) {
+                null -> LOGIN_NO_REPLY
+                0 -> "ok"
+                else -> "rejected (status $status)"
             }
             _loggedIn.value = stats.lastLogin == "ok"
             event("Login: ${stats.lastLogin}")
@@ -769,6 +1173,9 @@ class Session(
             // 廣播要是早就在跑（重連後、握手途中已收到一輪），onRound 不會再設狀態，這裡不收尾就會卡在 Arming
             //（2026-11-14 23:33 實車：畫面顯示「連線中」，資料照跑）。
             if (reply == null) {
+                // 這條 TCP 上有一筆登入沒等到回覆：它的回覆可能晚到，而登入與改密碼的回覆長得一樣。
+                // 之後在這條 TCP 上不改密碼（[changePassword]）——晚到的登入成功會被當成改密碼成功。重新連線（新的 TCP）之後才行
+                passwordUncertainOn = transport
                 if (streaming) _state.value = SessionState.Streaming
                 return false
             }

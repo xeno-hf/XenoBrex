@@ -6,15 +6,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
+import xb.link.LiveTuning
 import xb.tune.CalItems
+import xb.tune.CalTableNames
+import xb.tune.Tune
 
 /**
  * 功能專頁入口：照 XTune 的頁種類（[CalItems.Page]）開對應的頁。每頁的依據寫在該頁的註解與
  *。
  */
 @Composable
-fun CalPage(host: CalHost, item: CalItems.Item, colors: CalColors, onBack: () -> Unit) {
+fun CalPage(host0: CalHost, item: CalItems.Item, colors: CalColors, onBack: () -> Unit) {
+    // 每一頁拿到的都是 [PageHost]：這個平台上表號對得上、卻不是這一頁以為的那張表的，對這一頁來說就是沒有
+    val host: CalHost = remember(host0, item.page) { PageHost(host0, item.page) }
     CompositionLocalProvider(LocalCalColors provides colors) {
         host.revision // 調校檔一變就重畫
         val title = CalItems.name(item.key, host.lang)
@@ -48,19 +52,124 @@ fun CalPage(host: CalHost, item: CalItems.Item, colors: CalColors, onBack: () ->
     }
 }
 
-/** 這一項在這台 ECU 上能不能開（XTune 是表不存在就 NPE；這裡改成不讓開、說明缺表）。 */
-fun CalHost.usable(item: CalItems.Item): Boolean = when (item.page) {
-    // 命令頁、頁內自己組表的頁：看頁本身要的表
-    CalItems.Page.Backfire -> has(if (isX2) 1569 else 42)
-    // 燈效不是表，是 0x689 的廠商訊框：X2 平台、連著 ECU 才能用
-    CalItems.Page.RgbLed -> online && isX2
-    CalItems.Page.IdleAdj, CalItems.Page.TpsLearn -> online
-    // 清除學習值：要連著 ECU，而且兩張學習表都在調校包裡（清完要重讀它們）
-    CalItems.Page.ClearLearn -> online && CalItems.CLEAR_LEARN_TABLES.all { has(it) }
-    // SxS 的控制檔同號是別的表（官方只看機型，在 SxS 上這兩頁是壞的）：看表名
-    CalItems.Page.EBoostX2 -> named(1230, "D1MGU_eBoost_Option")
-    CalItems.Page.WindShield -> named(1009, "D1WindShield_Option")
-    else -> item.tables.any { has(it) }
+/**
+ * 頁本身要的表在不在（頁內自己組表、或同號在別的平台是別的表的那幾頁）：回 null＝這一頁沒有這種規則，看它列的表（[CalItems.Item.tables]）。
+ * [CalHost.usable]（ReX 的選單、頁面）與 XB 的功能選單（`AppState.calUsable`）共用這一份——選單跟頁面看的是同一條規則，不各寫各的。
+ * [has]：有這張表；[name]：這張表在定義檔裡的表名（沒有回 null）。
+ */
+fun pageTables(page: CalItems.Page, node: Int, online: Boolean, has: (Int) -> Boolean, name: (Int) -> String?): Boolean? {
+    fun named(id: Int, n: String) = name(id) == n && has(id)
+    return when (page) {
+        // X2 世代每個分頁一張獨立的開關表，號碼照平台（[xb.link.BackfireTables]）；連表名一起看，控制檔對不上就不開
+        CalItems.Page.Backfire -> xb.link.BackfireTables.optionsOfNode(node)?.let { named(it.open, xb.link.BackfireTables.NAMES.getValue(0)) } ?: has(42)
+        // SxS 的控制檔同號是別的表（官方只看機型，在 SxS 上這兩頁是壞的）：看表名
+        CalItems.Page.EBoostX2 -> named(1230, "D1MGU_eBoost_Option")
+        CalItems.Page.WindShield -> named(1009, "D1WindShield_Option")
+        // 超級自動調校頁（選單的「超級自動調校」「寬域閉迴路」兩項都開這一頁）：頁上的開關是超級自動調校（Super XX 1500、SxS 1580）
+        // 與寬域閉迴路（1059）；選單列的 14 這一頁不用——有一個開關在就能開
+        CalItems.Page.AutoTunePro -> autoTuneProTables(node).any { has(it) }
+        // 保養資訊走命令物件（0x200F），不是調校表：連著 ECU 就能開
+        CalItems.Page.Service -> online
+        else -> null
+    }
+}
+
+/** 超級自動調校頁的開關表：這個平台的超級自動調校（[xb.link.Learning.proAt]）與寬域閉迴路 1059。 */
+private fun autoTuneProTables(node: Int): List<Int> = listOfNotNull(xb.link.Learning.proAt(rx.protocol.EcuPlatform.ofNode(node)), 1059)
+
+/** [pageTables] 那幾頁各看哪幾張表（[CalHost.unreadable] 用）。 */
+private fun pageTableIds(page: CalItems.Page, node: Int): List<Int> = when (page) {
+    CalItems.Page.Backfire -> listOf(xb.link.BackfireTables.optionsOfNode(node)?.open ?: 42)
+    CalItems.Page.EBoostX2 -> listOf(1230)
+    CalItems.Page.WindShield -> listOf(1009)
+    CalItems.Page.ClearLearn -> CalItems.CLEAR_LEARN_TABLES.toList()
+    CalItems.Page.AutoTunePro -> autoTuneProTables(node)
+    else -> emptyList()
+}
+
+/** 這一頁不靠調校表（命令頁、廠商訊框）：開不了不會是因為哪張表沒讀到。 */
+private fun tableless(page: CalItems.Page) = page == CalItems.Page.Service || page == CalItems.Page.RgbLed || page == CalItems.Page.IdleAdj || page == CalItems.Page.TpsLearn
+
+/**
+ * 這個平台上表 [absId] 是不是 [page] 以為的那一張（[CalTableNames.matches]：Mini X／Super X／Mini XX／Super XX 照表號，
+ * 其他平台要表名對得上）。功能專頁、兩邊的功能選單都用它，不照表號直接認。
+ */
+fun CalHost.sameTable(page: CalItems.Page, absId: Int): Boolean = CalTableNames.matches(page, node, absId, tune.definition(absId)?.name)
+
+/**
+ * 功能專頁看到的宿主（[CalPage] 包的）。功能專頁照表號找表，表號是照 Mini X／Super X 與 X2 世代排的；別的平台（SxS、Super X Pro）
+ * 同一個表號常常是別的設定（[CalTableNames]）。這裡把「不是這一頁以為的那張表」當成沒有：[has]、[writable] 都是 false
+ * （頁面改值一律先問 [writable]：[D1.setRaw]、[editValues]、[groupBlocked]），整張讀寫、嵌的表格編輯器也濾掉——
+ * 頁面不用各自記得核對表名，漏核對的表號也寫不出去。命令、監控值、狀態照原樣轉給宿主。
+ */
+internal class PageHost(internal val inner: CalHost, private val page: CalItems.Page) : CalHost {
+    /** 表 [absId] 是這一頁以為的那一張。 */
+    internal fun same(absId: Int) = inner.sameTable(page, absId)
+    override val tune: Tune get() = inner.tune
+    override val node: Int get() = inner.node
+    override val cCode: Int? get() = inner.cCode
+    override val fwCode: Int? get() = inner.fwCode
+    override val lang: String get() = inner.lang
+    override val online: Boolean get() = inner.online
+    override val revision: Int get() = inner.revision
+    override fun has(absId: Int): Boolean = same(absId) && inner.has(absId)
+    override fun writable(absId: Int): Boolean = same(absId) && inner.writable(absId)
+    override fun status(absId: Int): LiveTuning.TableState? = inner.status(absId)
+    override fun held(absId: Int): Boolean = inner.held(absId)
+    override fun edited(absId: Int) = inner.edited(absId)
+    override suspend fun readTables(ids: List<Int>): String? = inner.readTables(ids.filter { same(it) })
+    override suspend fun refreshTables(ids: List<Int>): String? = inner.refreshTables(ids.filter { same(it) })
+    override suspend fun writeTables(ids: List<Int>): String? = inner.writeTables(ids.filter { same(it) })
+    override suspend fun writeSwitch(id: Int, mask: Long?): CalHost.SwitchWrite =
+        if (same(id)) inner.writeSwitch(id, mask) else CalHost.SwitchWrite(CalText.format("cal_missing", lang, id))
+    override suspend fun command(index: Int, sub: Int, value: Long, bytes: Int): String? = inner.command(index, sub, value, bytes)
+    override suspend fun commandThenRead(index: Int, sub: Int, value: Long, bytes: Int, ids: List<Int>, settleMs: Long): LiveTuning.CommandRead =
+        inner.commandThenRead(index, sub, value, bytes, ids, settleMs)
+    override suspend fun readObject(index: Int, sub: Int): Result<ByteArray> = inner.readObject(index, sub)
+    override suspend fun raw(canId: Int, data: ByteArray, reply: Int?, count: Int, timeoutMs: Long, match: (ByteArray) -> Boolean): Result<List<ByteArray>> =
+        inner.raw(canId, data, reply, count, timeoutMs, match)
+    override fun watch(vars: List<Int>) = inner.watch(vars)
+    override fun live(varId: Int): Double? = inner.live(varId)
+    override fun varLabel(varId: Int): String = inner.varLabel(varId)
+    override fun tableTitle(absId: Int): String = inner.tableTitle(absId)
+    /**
+     * 嵌的表格編輯器只拿得到這一頁的表。一張都沒有（調校檔沒帶、這次連線沒讀到、這個平台同號是別的設定）就在這裡說缺表，
+     * **不把空清單交給宿主**——宿主的表格編輯器是整個 App 共用的那一個，沒有表可選時會停在別的表上（XB 是上一張選的表，ReX 是第一張）。
+     */
+    @Composable
+    override fun TableEditor(ids: List<Int>, modifier: Modifier) {
+        val mine = ids.filter { same(it) }
+        if (mine.isEmpty()) androidx.compose.material3.Text(CalText.get("cal_no_table", lang), color = LocalCalColors.current.muted, modifier = modifier)
+        else inner.TableEditor(mine, modifier)
+    }
+}
+
+/** 這一項在這台 ECU 上能不能開（XTune 是表不存在就 NPE；這裡改成不讓開、說明缺表）。表要是這一頁以為的那一張（[sameTable]）。 */
+fun CalHost.usable(item: CalItems.Item): Boolean = usableWith(item) { sameTable(item.page, it) && has(it) }
+
+/** [usable] 的規則本體；[has] 由呼叫的人給（[unreadable] 用它問「這幾張表要是讀得到，開不開得了」）。 */
+private fun CalHost.usableWith(item: CalItems.Item, has: (Int) -> Boolean): Boolean =
+    pageTables(item.page, node, online, has) { tune.definition(it)?.name } ?: when (item.page) {
+        // 燈效不是表，是 0x689 的廠商訊框：X2 平台、連著 ECU 才能用
+        CalItems.Page.RgbLed -> online && isX2
+        CalItems.Page.IdleAdj, CalItems.Page.TpsLearn -> online
+        // 清除學習值：要連著 ECU，而且兩張學習表都在調校包裡（清完要重讀它們）
+        CalItems.Page.ClearLearn -> online && CalItems.CLEAR_LEARN_TABLES.all { has(it) }
+        else -> item.tables.any { has(it) }
+    }
+
+/**
+ * 這一項開不了（[usable]＝false），而且**原因就是**它要的表「調校包裡有、這次連線沒讀到」：回那幾張表。選單用它講清楚原因
+ * （不然這一項只是灰掉，使用者看不出是哪幾張表沒讀到）。開得了、沒連 ECU 回空的。
+ * 用同一份開頁條件判斷：假設調校包裡有的表都讀得到，這一項還是開不了（缺必要的表、表名對不上、這個平台同號是別的設定），
+ * 原因就不是沒讀到——也回空的，不拿剛好沒讀到的次要表當理由（重讀也開不了）。回的是頁本身必要的表（[pageTables] 的那幾張）；
+ * 沒有這種規則的頁（有一張能用就能開）回它列的表裡沒讀到的。
+ */
+fun CalHost.unreadable(item: CalItems.Item): List<Int> {
+    if (!online || usable(item)) return emptyList()
+    fun inTune(id: Int) = tune.definition(id) != null && tune.rows(id) != null && sameTable(item.page, id)
+    if (tableless(item.page) || !usableWith(item) { inTune(it) }) return emptyList()
+    return pageTableIds(item.page, node).ifEmpty { item.tables }.filter { inTune(it) && !has(it) }
 }
 
 val CalHost.isX2: Boolean get() = node == 33 || node == 34 || node == 37
@@ -120,7 +229,7 @@ fun ValueControl(host: CalHost, d: D1, msg: PageMsg, label: String = host.tableT
         def.mark == "Option" -> {
             def.optionBits.split('-').forEachIndexed { bit, name ->
                 if (name.isBlank() || name == "_") return@forEachIndexed
-                SwitchRow(host, name, d.bit(bit), en, tag = "cal.${d.id}.b$bit") { on -> Interlock.set(host, d, if (on) d.raw or (1L shl bit) else d.raw and (1L shl bit).inv(), msg, scope) }
+                SwitchRow(host, name, d.bit(bit), en, tag = "cal.${d.id}.b$bit") { on -> Interlock.set(host, d, if (on) 1L shl bit else 0L, msg, scope, mask = 1L shl bit) }
             }
             TableState(host, d.id)
         }
@@ -173,82 +282,58 @@ object Enums {
 }
 
 /**
- * 功能互斥：開了其中一個，ECU 上衝突的功能要關掉，否則一起作用。
- * - 開 自動調校（14）：關 1059、60，表 42 清掉怠速音效兩個位元（bit2、bit4）。
- * - 開 超級自動調校（Super XX 1500；SxS 1580）：關 60，表 42 清 bit2／bit4。
- * - 開 寬域閉迴路（1059）：關 60、14。開 窄域閉迴路（60）：關 1059、14。
- * - 開 怠速音效（表 42 的 bit2／bit4，回火頁）：關 14。
- * XTune 是立刻各寫一次；這裡改表、交給宿主停手後送（同一條寫入路），並顯示同一句提示。
+ * 功能互斥：開了其中一個，ECU 上衝突的功能要關掉，否則一起作用。規則在連線層的 [xb.link.Interlocks]。
+ * 連著 ECU 時，互斥由 [xb.link.LiveTuning] 在**把值寫進 ECU 的那一刻**執行（讀 ECU 現值 → 關衝突 → 讀回確認 → 才開這一個），
+ * 整段在即時調校的通道上一次做完，不看畫面上的狀態；表格編輯器、復原、ReX 的儀表鈕走的是同一段。這裡只負責改編輯器、
+ * 馬上整張送出、把結果講給使用者聽。沒連 ECU（XB 編輯檔案）時在編輯器裡照順序一起改。
  */
 object Interlock {
     /** 把 [id] 改成 [raw] 時要先關掉的功能：（要關的表、要不要清 42 的 bit2／bit4、提示字串）。沒有衝突回 null。 */
     private fun conflicts(host: CalHost, id: Int, raw: Long) = conflicts(host.node, id, raw)
 
     internal fun conflicts(node: Int, id: Int, raw: Long): Triple<List<Int>, Boolean, String>? {
-        // 只有 Super XX（1500）與 SxS（1580）有超級自動調校；Super X Pro 的 1500 是別的設定，不能跟著關
-        val proAt = xb.link.Learning.proAt(rx.protocol.EcuPlatform.ofNode(node))
-        return when {
-            id == 14 && raw == 1L -> Triple(listOf(1059, 60), true, "SynOff_AT_Related")
-            proAt != null && id == proAt && raw == 1L -> Triple(listOf(60, 1059), true, "SynOff_ProAT_Related")
-            id == 1059 && raw == 1L -> Triple(listOfNotNull(60, 14, proAt), false, "SynOff_WBCL_Related")
-            id == 60 && raw == 1L -> Triple(listOf(1059, 14), false, "SynOff_NBCL_Related")
-            id == 42 && (raw and 0x14L) != 0L -> Triple(listOf(14), false, "SynOff_IdleLoop_Related")
-            else -> null
-        }
+        val rule = xb.link.Interlocks.ofNode(node).rule(id, 0L, raw) ?: return null
+        return Triple(rule.clears.filter { it.mask == null }.map { it.absId }, rule.clears.any { it.absId == 42 && it.mask != null }, rule.message)
     }
 
     /**
-     * 把 [d] 改成 [raw]。會跟其他功能互斥時：連著 ECU 就先把衝突的功能關掉、
-     * 等 ECU 收下並讀回一致，**才**開這一個；關不掉（被拒、讀回不同）就不開，留言說明。沒連 ECU（編輯檔案）照順序一起改。
+     * 把 [d] 改成 [raw]。會跟其他功能互斥時：連著 ECU 就改編輯器、馬上整張送出——
+     * 衝突的功能由即時調校先關掉、讀回確認，**才**開這一個；關不掉（被拒、讀回還開著、讀不到、那張表有沒送成的修改）就不開，
+     * 即時調校在同一件工作裡把這個開關換回 ECU 上的值（同一張表其他還沒送的修改留著，[CalHost.writeSwitch]），這裡留言說明。
+     * 沒連 ECU（編輯檔案）照順序一起改。
+     * [mask]：只改這幾個位元（位元開關）；其他位元取當下編輯器的值。null＝整格。
      */
-    fun set(host: CalHost, d: D1, raw: Long, msg: PageMsg?, scope: kotlinx.coroutines.CoroutineScope) {
+    fun set(host: CalHost, d: D1, raw: Long, msg: PageMsg?, scope: kotlinx.coroutines.CoroutineScope, mask: Long? = null) {
+        fun apply() = if (mask != null) d.setMasked(raw, mask) else d.setRaw(raw)
         val c = conflicts(host, d.id, raw)
-        // 要關的表：編輯器上還開著的，加上上次沒確定寫進 ECU 的（編輯器是 0 不代表 ECU 已經關了）
-        fun unsure(id: Int) = host.online && host.status(id).let { it != null && it != xb.link.LiveTuning.TableState.Synced }
-        fun offs(): List<Int> {
-            val changed = ArrayList<Int>()
-            if (c == null) return changed
-            for (o in c.first) if (o != d.id && host.has(o)) {
-                val x = D1(host, o)
-                if (x.raw != 0L) { x.setRaw(0); changed += o } else if (unsure(o)) changed += o
-            }
-            if (c.second && d.id != 42 && host.has(42)) {
-                val x = D1(host, 42)
-                if (x.raw and 0x14L != 0L) { x.setRaw(x.raw and 0x14L.inv()); changed += 42 } else if (unsure(42)) changed += 42
-            }
-            return changed
-        }
+        // 衝突的開關是照**這個平台**的互斥規則找的（[xb.link.Interlocks]：SxS 的超級自動調校 1580、怠速音效 1605／1606），
+        // 不是這一頁照表號認的表：不經過這一頁的表名核對（[PageHost]），直接問宿主
+        val base = (host as? PageHost)?.inner ?: host
         if (c == null || !host.online) {
-            val changed = offs()
-            val r = d.setRaw(raw)
+            // 沒有衝突，或編輯檔案：衝突的開關在編輯器裡一起關掉
+            val changed = ArrayList<Int>()
+            if (c != null) {
+                for (o in c.first) if (o != d.id && base.has(o)) { val x = D1(base, o); if (x.raw != 0L) { x.setRaw(0); changed += o } }
+                if (c.second && d.id != 42 && base.has(42)) { val x = D1(base, 42); if (x.raw and xb.link.Interlocks.IDLE_SOUND != 0L) { x.setMasked(0L, xb.link.Interlocks.IDLE_SOUND); changed += 42 } }
+            }
+            val r = apply()
             if (msg != null) { if (r is xb.tune.EditResult.Refused) msg.text = CalText.format("cal_edit_refused", host.lang, r.reason) else if (changed.isNotEmpty()) msg.text = CalText.get(c!!.third, host.lang) }
             return
         }
-        scope.launch { lock.withLock {
-            // 衝突的功能以 ECU 現值為準：儀表鈕等別的路可能已經開了，編輯器上看不出來。讀不到就不開。
-            // 調校包裡有、但這次連線讀不到的衝突表：確認不了它關著，也不開
-            val applicable = (c.first.filter { it != d.id } + if (c.second && d.id != 42) listOf(42) else emptyList())
-                .filter { host.tune.definition(it) != null && host.tune.rows(it) != null }
-            applicable.firstOrNull { !host.has(it) }?.let { o ->
-                msg?.text = CalText.format("cal_interlock_failed", host.lang, "${host.tune.definition(o)?.name ?: o}: unreadable"); return@launch
+        // 連著 ECU：衝突表現在在編輯器上的值，送完再比一次——即時調校關掉了哪一個，就顯示 XTune 那句提示
+        val watch = (c.first + if (c.second) listOf(42) else emptyList()).filter { it != d.id && base.has(it) }
+        val before = watch.associateWith { D1(base, it).raw }
+        val r = apply()
+        if (r is xb.tune.EditResult.Refused) { msg?.text = CalText.format("cal_edit_refused", host.lang, r.reason); return }
+        scope.launch {
+            val r = host.writeSwitch(d.id, mask)
+            when {
+                r.error == null -> if (watch.any { D1(base, it).raw != before[it] }) msg?.text = CalText.get(c.third, host.lang)
+                // 衝突的功能沒能先關掉：這一個沒寫進 ECU，即時調校已經把它換回 ECU 上的值（不留著「開」等下次再送）。
+                // 這裡不再全讀那張表——全讀會把同一張表其他還沒送的修改一起蓋掉
+                r.blockedBy != null -> msg?.text = CalText.format("cal_interlock_failed", host.lang, r.blockedBy)
+                else -> msg?.text = r.error
             }
-            val fresh = applicable
-            if (fresh.isNotEmpty()) host.readTables(fresh)?.let { why -> msg?.text = CalText.format("cal_interlock_failed", host.lang, why); return@launch }
-            val changed = offs()
-            if (changed.isNotEmpty()) {
-                host.writeTables(changed)?.let { why -> msg?.text = CalText.format("cal_interlock_failed", host.lang, why); return@launch }
-                msg?.text = CalText.get(c.third, host.lang)
-            }
-            when (val r = d.setRaw(raw)) {
-                is xb.tune.EditResult.Refused -> msg?.text = CalText.format("cal_edit_refused", host.lang, r.reason)
-                else -> host.writeTables(listOf(d.id))?.let { msg?.text = it }
-            }
-        } }
+        }
     }
-
-    /** 互斥的開關一次只處理一個（關衝突→確認→開），不會兩個請求交錯。 */
-    private val lock = kotlinx.coroutines.sync.Mutex()
-
-    /** 別的路要寫這些開關（ReX 的儀表鈕）時也走同一把鎖，不會插進「關衝突→確認→開」中間。 */
-    suspend fun <T> exclusive(block: suspend () -> T): T = lock.withLock { block() }
 }

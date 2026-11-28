@@ -41,8 +41,11 @@ import kotlin.math.sin
 
 /**
  * 回火設定：5 個分頁，每頁一個開關＋幾個數值。
- * 開關在非 X2 是表 42 的一個位元（分頁序號＝位元），X2 是 1569–1573 五張獨立 0／1 表。
- * 關閉油門那頁 C 版本 ≥12 多一張 1416。XTune 用雷達圖拖球改值；這裡每個值一列（−／＋、拖條），寫入一樣停手 1.2 秒才送。
+ * 開關在非 X2 是表 42 的一個位元（分頁序號＝位元），X2 世代是五張獨立 0／1 表——號碼照平台（[xb.link.BackfireTables]：
+ * Mini XX／Super XX 1569–1573，SxS 1603–1607；SxS 的 1569–1573 是皮帶溫度與爆震的表）。
+ * 關閉油門那頁 C 版本 ≥12 多一張觸發靈敏度（1416；SxS 是 1608）。XTune 用雷達圖拖球改值；這裡每個值一列（−／＋、拖條），寫入一樣停手 1.2 秒才送。
+ * 怠速音效、怠速音效 Plus 的開關跟自動調校互斥（[Interlock]）：X2 世代打開那兩張獨立的表時一樣先關自動調校（XTune、
+ *）。
  * Mini XX 的鎖頭（功能授權）不在這裡判斷：沒授權 ECU 會拒寫，表會鎖住並顯示原因。
  */
 @Composable
@@ -53,11 +56,11 @@ internal fun BackfirePage(host: CalHost, title: String, onBack: () -> Unit) {
     // 分頁順序照選單陣列：Open、Close、IdleLope、IdleLopePlus、QuickShift（bit 0、1、2、4、3）
     val bits = listOf(0, 1, 2, 4, 3)
     val titles = listOf("CalTitle_OpenTps_BackFire", "CalTitle_CloseTps_BackFire", "CalTitle_IdleLope_BackFire", "CalTitle_IdleLopePlus_BackFire", "CalTitle_QS_BackFire")
-    val x2Option = mapOf(0 to 1569, 1 to 1570, 2 to 1571, 4 to 1572, 3 to 1573)
-    val closeTables = if ((host.cCode ?: 99) < 12 && !host.isX2) listOf(45, 46, 894) else listOf(45, 46, 894, 1416)
+    val x2 = xb.link.BackfireTables.optionsOfNode(host.node)
+    val closeTables = if ((host.cCode ?: 99) < 12 && x2 == null) listOf(45, 46, 894) else listOf(45, 46, 894, x2?.closeFuel ?: 1416)
     val values = listOf(listOf(43, 44, 51, 52, 903), closeTables, listOf(47, 48, 49), listOf(1140, 1136, 1141, 1134), emptyList())
     val bit = bits[tab]
-    val optionId = if (host.isX2) x2Option.getValue(bit) else 42
+    val optionId = x2?.ofBit(bit) ?: 42
     val all = (listOf(optionId) + values[tab])
     CalFrame(host, title, all, MONITOR_DEFAULT, onBack, msg, header = {
         TabBar(titles.map { CalText.get(it, host.lang) }, tab) { tab = it.coerceIn(0, 4) }
@@ -66,10 +69,11 @@ internal fun BackfirePage(host: CalHost, title: String, onBack: () -> Unit) {
         Card {
             if (!opt.present) MissingRow(host, CalText.get(titles[tab], host.lang), optionId)
             else {
-                val on = if (host.isX2) opt.raw != 0L else opt.bit(bit)
+                val on = if (x2 != null) opt.raw != 0L else opt.bit(bit)
                 SwitchRow(host, CalText.get(titles[tab], host.lang), on, opt.writable || !host.online, tag = "bf.option") { want ->
-                    if (host.isX2) report(host, msg, opt.setRaw(if (want) 1 else 0))
-                    else Interlock.set(host, opt, if (want) opt.raw or (1L shl bit) else opt.raw and (1L shl bit).inv(), msg, scope)
+                    // X2 世代整格 0／1；怠速音效那兩張一樣走互斥（沒有規則的開關，Interlock.set 就只是改值）
+                    if (x2 != null) Interlock.set(host, opt, if (want) 1 else 0, msg, scope)
+                    else Interlock.set(host, opt, if (want) 1L shl bit else 0L, msg, scope, mask = 1L shl bit)
                 }
                 TableState(host, optionId)
             }

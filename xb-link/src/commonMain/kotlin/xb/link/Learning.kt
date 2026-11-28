@@ -20,4 +20,16 @@ object Learning {
 
     /** 還原前要關的學習開關，照關的順序；定義檔裡沒有的表由 [LiveTuning.restore] 略過。 */
     fun tables(platform: EcuPlatform?): List<Int> = listOfNotNull(proAt(platform), 1059, 14)
+
+    /**
+     * 學習開著時 ECU 會自己改寫的表：
+     * 燃油表 1（AP）、4（TPS），超級自動調校的每缸修正表（Super XX 1504／159／1364／1365、SxS 1362／159／1360／1361）。
+     * 這些表的快取不能當 ECU 現值：存檔、規劃原廠還原前要整張重讀；原廠還原一律交給還原確認（關掉學習之後再比）。
+     * 定義檔裡沒有的表由呼叫端略過。
+     */
+    fun learned(platform: EcuPlatform?): List<Int> = listOf(1, 4) + when (platform) {
+        EcuPlatform.SUPER_XX -> listOf(1504, 159, 1364, 1365)
+        EcuPlatform.SXS -> listOf(1362, 159, 1360, 1361)
+        else -> emptyList()
+    }
 }

@@ -73,7 +73,17 @@ class Tune(
 
     /** 改過的表的工作副本；沒改過的表直接讀檔案裡的內容。 */
     private val working = HashMap<Int, List<LongArray>>()
-    private val undoStack = ArrayList<Pair<Int, List<LongArray>?>>()
+    /** 一筆復原紀錄：[id] 這張表改之前的整張內容（[before]；null＝那時是檔案裡的內容），以及這一筆是誰做的（[origin]，見 [undoOrigin]）。 */
+    private class Undo(val id: Int, val before: List<LongArray>?, val origin: Any?)
+    private val undoStack = ArrayList<Undo>()
+
+    /**
+     * 接下來的編輯在復原紀錄上記的來源（null＝沒有特別的來源）。宿主在「只該復原自己那一部分」的畫面開著時（XB 的功能專頁）
+     * 設成代表那個畫面的物件、離開時清掉；那個畫面的復原用帶來源的 [undo] 只找自己的紀錄。
+     * 只有編輯動作（改值、改軸、取用比較檔、回到檔案內容）記這個來源；從外面整張換進來的值（[loadRows] 的 undoable：ECU 重讀、
+     * 背景同步）一律不記——那不是那個畫面上的人做的修改。
+     */
+    var undoOrigin: Any? = null
 
     fun definition(absId: Int): TableDef? = definitions.tables[absId] ?: attachedDefinitions?.tables?.get(absId)
 
@@ -306,7 +316,8 @@ class Tune(
         val cur = file.tables[absId]?.rows ?: return false
         if (next.size != cur.size || next.indices.any { next[it].size != cur[it].size }) return false
         if (next.any { row -> row.any { it < 0 || it > def.rawMax } }) return false
-        if (undoable && !sameRows(next, rows(absId)!!)) undoStack.add(absId to working[absId])
+        // 從外面換進來的值不記來源（[undoOrigin]）：不算哪一個畫面自己的修改
+        if (undoable && !sameRows(next, rows(absId)!!)) undoStack.add(Undo(absId, working[absId], null))
         if (sameRows(next, cur)) working.remove(absId) else working[absId] = next.map { it.copyOf() }
         return true
     }
@@ -314,18 +325,64 @@ class Tune(
     /** 這張表回到檔案裡的內容。可以復原。 */
     fun revert(absId: Int) {
         if (absId !in working) return
-        undoStack.add(absId to working[absId])
+        undoStack.add(Undo(absId, working[absId], undoOrigin))
         working.remove(absId)
     }
 
     val canUndo: Boolean get() = undoStack.isNotEmpty()
 
-    /** 復原上一個編輯動作；回傳被復原的表號。 */
-    fun undo(): Int? {
-        val (id, before) = undoStack.removeLastOrNull() ?: return null
-        if (before == null) working.remove(id) else working[id] = before
-        return id
+    /**
+     * [absId] 的復原紀錄全部作廢（別的表的照舊）。ECU 上這張表被別的路改了、編輯器剛換成 ECU 上的值時用：
+     * 之前的紀錄都是改之前的整張內容，復原回去會把別的路改的值一起蓋掉。
+     */
+    fun forgetUndo(absId: Int) { undoStack.removeAll { it.id == absId } }
+
+    /** 復原紀錄裡還有 [absId] 的。 */
+    fun hasUndo(absId: Int): Boolean = undoStack.any { it.id == absId }
+
+    /**
+     * 整張換成 ECU 上的值、不留復原，而且這張表之前的復原紀錄一併作廢（[loadRows]＋[forgetUndo]）。換不進去回 false、什麼都沒改。
+     * 宿主在即時調校之外把編輯器換成 ECU 現值時一律用這個（連線後改用 ECU 的值、整包寫入後保留的 ECU 值、寫回備份、ECU 拒絕後換回）：
+     * 之前的紀錄是換之前的整張內容，之後復原回去，會把 ECU 上別的路改的值（清除學習值、儀表鈕）整格蓋回舊值再送進 ECU。
+     */
+    fun adoptRows(absId: Int, next: List<LongArray>): Boolean {
+        if (!loadRows(absId, next)) return false
+        forgetUndo(absId)
+        return true
     }
+
+    /** [undo] 下一步會改的表（沒有可復原的就是 null）：要在復原之前檢查那張表能不能改。 */
+    val undoTarget: Int? get() = undoStack.lastOrNull()?.id
+
+    /** 復原上一個編輯動作；回傳被復原的表號。 */
+    fun undo(): Int? = undoStack.removeLastOrNull()?.let { restore(it) }
+
+    private fun restore(u: Undo): Int {
+        if (u.before == null) working.remove(u.id) else working[u.id] = u.before
+        return u.id
+    }
+
+    /**
+     * 來源是 [origin] 的紀錄裡最新的那一筆的位置；沒有就是 null。它上面還有**同一張表**的紀錄（一定是別的來源的：背景同步、全讀換進來的值）
+     * 時也是 null——那張表要先復原上面那一筆才輪得到它，不能跳過。上面**別張表**的紀錄可以跳過：每一筆只存那一張表改之前的整張內容，
+     * 表與表互不相干，只拿掉這一筆的結果跟「那一次修改沒做過」一樣，其餘的紀錄照舊有效。
+     */
+    private fun undoIndex(origin: Any): Int? {
+        val i = undoStack.indexOfLast { it.origin === origin }
+        if (i < 0) return null
+        val id = undoStack[i].id
+        for (j in i + 1 until undoStack.size) if (undoStack[j].id == id) return null
+        return i
+    }
+
+    /** 帶來源的 [undo] 下一步會改的表；沒有可以復原的（[undoIndex]）就是 null。 */
+    fun undoTargetFor(origin: Any): Int? = undoIndex(origin)?.let { undoStack[it].id }
+
+    /**
+     * 只復原來源是 [origin] 的紀錄裡最新的那一筆（[undoOrigin] 是它的時候做的編輯）；別的來源的紀錄不動、留在原位。
+     * 回傳被復原的表號；沒有可以復原的回 null、什麼都不改。
+     */
+    fun undo(origin: Any): Int? = undoIndex(origin)?.let { restore(undoStack.removeAt(it)) }
 
     private fun editable(absId: Int, needGain: Boolean = true): TableDef? {
         val def = definition(absId) ?: return null
@@ -394,7 +451,7 @@ class Tune(
     }
 
     private fun commit(absId: Int, next: List<LongArray>) {
-        undoStack.add(absId to working[absId])
+        undoStack.add(Undo(absId, working[absId], undoOrigin))
         working[absId] = next
     }
 
@@ -410,10 +467,10 @@ class Tune(
     fun rebase(next: TuneFile) {
         val old = file
         // 復原紀錄裡的 null 是指「當時的檔案內容」；換基準前先補成舊檔的值
-        val fixed = ArrayList<Pair<Int, List<LongArray>?>>(undoStack.size)
-        for ((id, before) in undoStack) {
-            val at = before ?: old.tables[id]?.rows
-            fixed.add(id to if (at != null && next.tables[id]?.rows?.let { sameRows(at, it) } == true) null else at)
+        val fixed = ArrayList<Undo>(undoStack.size)
+        for (u in undoStack) {
+            val at = u.before ?: old.tables[u.id]?.rows
+            fixed.add(Undo(u.id, if (at != null && next.tables[u.id]?.rows?.let { sameRows(at, it) } == true) null else at, u.origin))
         }
         // 工作副本只留跟新檔不同的表
         val kept = HashMap<Int, List<LongArray>>()
@@ -432,12 +489,14 @@ class Tune(
      * 目前內容轉回調校檔文字（未加密）。只替換改過的表與存檔時間，其餘原文照寫。
      * 表的寫法跟著原檔：原本每列結尾有逗號就保留逗號。
      * [lastSaveTime]：給了才更新；STX 的格式是 `yyyy-MM-dd HH:mm:ss`。
+     * [asFile]：這幾張表照原檔（範本）的值寫，不管編輯器改過什麼（例如 ECU 上沒讀到的表，不能把後來讀到、改到的值當成這台的值）。
      */
-    fun toXml(lastSaveTime: String? = null): String {
+    fun toXml(lastSaveTime: String? = null, asFile: Set<Int> = emptySet()): String {
         class Patch(val start: Int, val end: Int, val text: String)
         val src = file.source
         val patches = ArrayList<Patch>()
         for (id in modifiedTables) {
+            if (id in asFile) continue
             val el = file.tables[id]!!.element
             val original = src.substring(el.innerStart, el.innerEnd)
             val newline = if (original.contains("\r\n")) "\r\n" else "\n"

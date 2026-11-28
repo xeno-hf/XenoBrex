@@ -101,6 +101,12 @@ object EcuSync {
     private fun tableIdParts(t: String): List<Int>? = t.trim().split('_').map { it.trim().toIntOrNull() ?: return null }.takeIf { it.size == 4 }
 
     /** 調校檔類型（MAP_Type）對應的 ECU 平台（心跳 node）。 */
+    /** 這個平台的調校檔 MAP_Type。 */
+    fun mapTypeOf(p: EcuPlatform): String = when (p) {
+        EcuPlatform.MINI_X -> "AMX"; EcuPlatform.SUPER_X -> "ASX"; EcuPlatform.MINI_XX -> "AMX2"; EcuPlatform.SUPER_XX -> "ASX2"
+        EcuPlatform.SUPER_X_PRO_CYL4 -> "A4X"; EcuPlatform.SUPER_X_PRO_RZR -> "AZR"; EcuPlatform.SXS -> "SXS"
+    }
+
     fun platformOf(mapType: String): EcuPlatform? = when (mapType.trim().uppercase()) {
         "AMX" -> EcuPlatform.MINI_X; "ASX" -> EcuPlatform.SUPER_X; "AMX2" -> EcuPlatform.MINI_XX; "ASX2" -> EcuPlatform.SUPER_XX
         "A4X" -> EcuPlatform.SUPER_X_PRO_CYL4; "AZR" -> EcuPlatform.SUPER_X_PRO_RZR; "SXS" -> EcuPlatform.SXS

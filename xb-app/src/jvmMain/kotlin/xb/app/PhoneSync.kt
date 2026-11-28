@@ -14,11 +14,13 @@ import java.io.File
  * 設定頁的「手機同步（ReX）」：開關同步伺服器、配對、配過的手機、收到的錄製。
  * 伺服器本身在 xb-sync（跟 `xbrex sync serve` 同一份）；這裡只管開關與畫面狀態。
  */
-class PhoneSync(private val state: AppState, store: SyncStore = SyncStore(XbPaths.syncDir())) {
+class PhoneSync(private val state: AppState, store: SyncStore = SyncStore(XbPaths.syncDir())) : PhoneFeed {
     val sync = XbSync(store, { state.pack }, { ridesDir }, "XenoBrex ${BuildInfo.version}", { state.keys?.container }) { line ->
         if (state.logToFile) AppLog.write("sync", line)
         state.ecuLog(line)
     }
+
+    override val changes get() = sync.live
 
     var running by mutableStateOf(false)
         private set
@@ -64,7 +66,7 @@ class PhoneSync(private val state: AppState, store: SyncStore = SyncStore(XbPath
     }
 
     /** 這支手機送來的即時資料能不能拿來畫準星：手機用的定義檔要跟開著的調校檔同一個平台。 */
-    fun liveFor(definition: String?): Map<Int, Double>? {
+    override fun liveFor(definition: String?): Map<Int, Double>? {
         val f = sync.live.value ?: return null
         if (!f.online || definition == null || f.defs != definition) return null
         return f.values

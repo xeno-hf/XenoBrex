@@ -64,8 +64,11 @@ import rx.protocol.monotonicNanos
 /** iOS（Kotlin/Native）上的 TCP：POSIX socket。Java 的 Socket 在這裡沒有。 */
 @OptIn(ExperimentalForeignApi::class)
 internal object Posix {
-    /** 連線（非阻塞 connect＋poll 逾時），成功回 fd；之後的 recv 以 [readTimeoutMs] 逾時返回。 */
-    fun connect(host: String, port: Int, timeoutMs: Int, readTimeoutMs: Int = 500): Int = memScoped {
+    /**
+     * 連線（非阻塞 connect＋poll 逾時），成功回 fd；之後的 recv 以 [readTimeoutMs] 逾時返回，
+     * send 最多卡 [sendTimeoutMs]（送出緩衝區滿、對端不讀時丟 IOException，不會讓 Session 的收尾一直等）。
+     */
+    fun connect(host: String, port: Int, timeoutMs: Int, readTimeoutMs: Int = 500, sendTimeoutMs: Int = 3000): Int = memScoped {
         val hints = alloc<addrinfo>().apply { ai_family = AF_UNSPEC; ai_socktype = SOCK_STREAM }
         val res = allocPointerTo<addrinfo>()
         val rc = getaddrinfo(host, port.toString(), hints.ptr, res.ptr)
@@ -93,6 +96,9 @@ internal object Posix {
                 fcntl(fd, F_SETFL, flags and O_NONBLOCK.inv())
                 val tv = alloc<timeval>().apply { tv_sec = (readTimeoutMs / 1000).convert(); tv_usec = ((readTimeoutMs % 1000) * 1000).convert() }
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, tv.ptr, sizeOf<timeval>().convert())
+                val sv = alloc<timeval>().apply { tv_sec = (sendTimeoutMs / 1000).convert(); tv_usec = ((sendTimeoutMs % 1000) * 1000).convert() }
+                // 送出逾時設不上去就不用這條連線（不然送出可能一直卡住，斷線收尾等不到）
+                if (setsockopt(fd, SOL_SOCKET, platform.posix.SO_SNDTIMEO, sv.ptr, sizeOf<timeval>().convert()) != 0) throw IOException("setsockopt(SO_SNDTIMEO): ${err()}")
                 fd
             } catch (e: Throwable) { close(fd); throw e }
         } finally { freeaddrinfo(res.value) }
@@ -114,6 +120,7 @@ internal object Posix {
         bytes.usePinned { p ->
             while (off < bytes.size) {
                 val n = send(fd, p.addressOf(off), (bytes.size - off).convert(), 0).toInt()
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) throw IOException("send timed out")
                 if (n <= 0) throw IOException("send: ${err()}")
                 off += n
             }
@@ -122,20 +129,57 @@ internal object Posix {
 
     fun close(fd: Int) { platform.posix.close(fd) }
 
+    /** 不再收發（叫醒卡住的 send／recv），fd 號碼不釋放。 */
+    fun shutdown(fd: Int) { platform.posix.shutdown(fd, platform.posix.SHUT_RDWR) }
+
     private fun err() = strerror(errno)?.toKString() ?: "errno $errno"
 }
 
-/** TCP 6666（iOS）。行為同 JVM 的 TcpTransport：讀逾時只是讓協程能被取消，斷線由 Session 看門狗判斷。 */
+/**
+ * TCP 6666（iOS）。行為同 JVM 的 TcpTransport：讀逾時只是讓協程能被取消，斷線由 Session 看門狗判斷。
+ *
+ * fd 的生命週期跟讀寫互斥：[close] 只先 `shutdown`（叫醒卡在 send／recv 的呼叫，fd 號碼不釋放），
+ * 等進行中的 send／recv 都離開才真的 `close(fd)`。所以舊連線的物件不會拿著已經被新 socket 重用的 fd 號碼送出或讀到別條連線的資料。
+ */
 class PosixTcpTransport private constructor(private val fd: Int) : Transport {
     private val buf = ByteArray(8192)
+    private val lock = kotlinx.atomicfu.locks.SynchronizedObject()
+    /** 呼叫過 [close]：不再開始新的 send／recv。 */
     private var closed = false
+    /** 進行中的 send／recv 數。 */
+    private var inflight = 0
+    /** fd 已經真的關掉（號碼可能被重用）。 */
+    private var released = false
 
-    override suspend fun send(bytes: ByteArray) = withContext(Dispatchers.IO) { Posix.sendAll(fd, bytes) }
+    /** 開始一次 send／recv；已經關了回 false（沒有占用 fd）。 */
+    private fun enter(): Boolean = kotlinx.atomicfu.locks.synchronized(lock) { if (closed) false else { inflight++; true } }
+    private fun leave() {
+        val release = kotlinx.atomicfu.locks.synchronized(lock) {
+            inflight--
+            (closed && inflight == 0 && !released).also { if (it) released = true }
+        }
+        if (release) Posix.close(fd)
+    }
+
+    override suspend fun send(bytes: ByteArray) = withContext(Dispatchers.IO) {
+        if (!enter()) throw IOException("Socket closed")
+        try { Posix.sendAll(fd, bytes) } finally { leave() }
+    }
+
+    /**
+     * 切到 I/O 執行緒、占住 fd 之後、寫入之前才回報交付：排在切換前被取消、或連線已關的，都沒送、也不回報。
+     * [onDelivering] 丟例外就不送（呼叫端在這裡做最後的連線確認）。
+     */
+    override suspend fun send(bytes: ByteArray, onDelivering: () -> Unit) = withContext(Dispatchers.IO) {
+        ensureActive()
+        if (!enter()) throw IOException("Socket closed")
+        try { onDelivering(); Posix.sendAll(fd, bytes) } finally { leave() }
+    }
 
     override suspend fun receive(): ByteArray? = withContext(Dispatchers.IO) {
         while (true) {
-            if (closed) return@withContext null
-            val n = Posix.recv(fd, buf)
+            if (!enter()) return@withContext null
+            val n = try { Posix.recv(fd, buf) } finally { leave() }
             if (n > 0) return@withContext buf.copyOf(n)
             if (n == 0) return@withContext null
             ensureActive()
@@ -143,11 +187,28 @@ class PosixTcpTransport private constructor(private val fd: Int) : Transport {
         @Suppress("UNREACHABLE_CODE") null
     }
 
-    override fun close() { if (!closed) { closed = true; Posix.close(fd) } }
+    override fun close() {
+        val release = kotlinx.atomicfu.locks.synchronized(lock) {
+            if (closed) return
+            closed = true
+            // 叫醒卡在 send／recv 的呼叫（它們離開時才釋放 fd）；fd 號碼這時還沒釋放，不會被新 socket 拿走
+            Posix.shutdown(fd)
+            (inflight == 0).also { if (it) released = true }
+        }
+        if (release) Posix.close(fd)
+    }
 
     companion object {
-        suspend fun connect(host: String, port: Int = 6666, timeoutMs: Int = 4000): PosixTcpTransport =
-            withContext(Dispatchers.IO) { PosixTcpTransport(Posix.connect(host, port, timeoutMs)) }
+        suspend fun connect(host: String, port: Int = 6666, timeoutMs: Int = 4000): PosixTcpTransport {
+            // 連上了、切回呼叫端之前被取消：呼叫端拿不到 transport，這裡關掉（同 JVM 的 TcpTransport）
+            var made: PosixTcpTransport? = null
+            try {
+                return withContext(Dispatchers.IO) { PosixTcpTransport(Posix.connect(host, port, timeoutMs)).also { made = it } }
+            } catch (e: Throwable) {
+                made?.close()
+                throw e
+            }
+        }
     }
 }
 

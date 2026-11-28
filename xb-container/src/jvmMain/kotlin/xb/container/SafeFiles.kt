@@ -24,14 +24,8 @@ object SafeFiles {
     class SizeLimitException(maxBytes: Long) : IOException("File exceeds the $maxBytes byte limit")
     private val filePermissions = PosixFilePermissions.fromString("rw-------")
     private val dirPermissions = PosixFilePermissions.fromString("rwx------")
-    private val reserved = Regex("(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?")
 
-    fun requireSafeBasename(name: String): String {
-        require(name.length in 1..180 && name[0] != '.' && name.last() != '.' &&
-            name.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it in "._-" } &&
-            !reserved.matches(name)) { "Unsafe filename" }
-        return name
-    }
+    fun requireSafeBasename(name: String): String = SafeNames.requireSafeBasename(name)
 
     fun resolveBasename(dir: Path, name: String): Path {
         requireSafeBasename(name)
@@ -149,8 +143,13 @@ object SafeFiles {
         return ok
     }
 
-    /** 暫存檔從建立時就只給自己讀寫；不降級成非原子覆蓋。 */
-    fun atomicWrite(path: Path, secret: Boolean = false, validate: (Path) -> Unit = {}, write: (OutputStream) -> Unit) {
+    /**
+     * 暫存檔從建立時就只給自己讀寫；不降級成非原子覆蓋。
+     * [noReplace]：最後用 hard link 發布（目標已存在時原子地失敗，丟 [java.nio.file.FileAlreadyExistsException]）；
+     * 不支援 hard link 的檔案系統（例如 FAT 隨身碟）先以 CREATE_NEW 原子地佔下目標名稱，再把暫存檔原子地換到自己佔的那個檔上，
+     * 已存在一樣丟同一個例外（見 [publishNew]）。
+     */
+    fun atomicWrite(path: Path, secret: Boolean = false, validate: (Path) -> Unit = {}, noReplace: Boolean = false, write: (OutputStream) -> Unit) {
         val target = path.toAbsolutePath().normalize()
         val dir = target.parent ?: throw IOException("No parent directory")
         if (secret) {
@@ -169,7 +168,31 @@ object SafeFiles {
             Files.newOutputStream(tmp, WRITE, TRUNCATE_EXISTING, NOFOLLOW_LINKS).use(write)
             validate(tmp)
             if (secret && Files.isSymbolicLink(target)) throw IOException("Refusing a symbolic-link secret file")
-            Files.move(tmp, target, ATOMIC_MOVE, REPLACE_EXISTING)
+            if (noReplace) publishNew(tmp, target) else Files.move(tmp, target, ATOMIC_MOVE, REPLACE_EXISTING)
         } finally { Files.deleteIfExists(tmp) }
+    }
+
+    /** 這個資料夾所在的檔案系統沒辦法「只建立新檔、已存在就失敗」地原子發布（沒有 hard link）：不存，請使用者換一個位置。 */
+    class NoAtomicCreateException(dir: Path?, cause: Throwable?) :
+        IOException("This folder's file system cannot create a new file without risking overwriting another one (no hard links): ${dir ?: ""}. Save to another folder.", cause)
+
+    /**
+     * 只建立新檔地把 [tmp] 發布成 [target]（[tmp] 之後由呼叫端刪掉）：用 hard link，已存在就原子地失敗。
+     * 檔案系統不支援 hard link（FAT／exFAT、部分網路磁碟）時**不退回別的作法**，丟 [NoAtomicCreateException]、什麼都不建立：
+     * `Files.move(tmp, target)` 在 JDK 的 Unix 實作是「先查目標、再呼叫會覆寫的 rename」；先佔位再 `ATOMIC_MOVE` 換上，
+     * 佔位檔關閉後仍可被別的程式換掉，`ATOMIC_MOVE` 對已存在目標的行為由 provider 決定（Java 21 文件），沒有「只取代這個檔案」的保證。
+     */
+    internal fun publishNew(tmp: Path, target: Path, link: (Path, Path) -> Unit = { t, src -> Files.createLink(t, src) }) {
+        try {
+            link(target, tmp)
+        } catch (e: java.nio.file.FileAlreadyExistsException) {
+            throw e
+        } catch (e: UnsupportedOperationException) {
+            throw NoAtomicCreateException(target.parent, e)
+        } catch (e: java.nio.file.FileSystemException) {
+            // 例如 exFAT 的 EPERM：目標已經在了就照「已存在」回報，否則當成不支援
+            if (Files.exists(target, NOFOLLOW_LINKS)) throw java.nio.file.FileAlreadyExistsException(target.toString())
+            throw NoAtomicCreateException(target.parent, e)
+        }
     }
 }

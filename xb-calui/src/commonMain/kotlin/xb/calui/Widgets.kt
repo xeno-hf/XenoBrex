@@ -80,21 +80,35 @@ fun CalFrame(
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     val present = tables.filter { host.has(it) }
+    // 調校檔裡有的表（這次連線讀不到的也算）：全寫鈕看它——整頁都讀不到時鈕還在，按了照實報出跳過了哪幾張
+    // 這個平台上同號卻不是這一頁的表（[PageHost]）不算這一頁的表：不列進跳過清單
+    val inTune = tables.filter { host.tune.definition(it) != null && host.tune.rows(it) != null && (host as? PageHost)?.same(it) != false }
     val vars = (monitor + watch).distinct()
     androidx.compose.runtime.DisposableEffect(vars) { host.watch(vars); onDispose { host.watch(emptyList()) } }
     Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack, modifier = Modifier.testTag("calBack")) { Text("‹", fontSize = 22.sp, color = c.brand) }
             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = c.text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (host.online && present.isNotEmpty()) {
-                Pill(t(host, "cal_readall"), !busy, Modifier.testTag("calReadAll")) {
+            if (host.online && (present.isNotEmpty() || inTune.isNotEmpty())) {
+                Pill(t(host, "cal_readall"), !busy && present.isNotEmpty(), Modifier.testTag("calReadAll")) {
                     busy = true
                     scope.launch { msg.text = host.readTables(present) ?: CalText.format("cal_read_done", host.lang, present.size); busy = false }
                 }
                 Spacer(Modifier.width(6.dp))
                 Pill(t(host, "cal_writeall"), !busy, Modifier.testTag("calWriteAll")) {
                     busy = true
-                    scope.launch { msg.text = host.writeTables(present.filter { host.writable(it) }) ?: CalText.get("cal_write_done", host.lang); busy = false }
+                    // 鎖著（等重讀）、被拒的表不送；調校包裡有、這次連線讀不到的表也送不了：照實報出跳過了哪幾張，不顯示成全部寫進去了。
+                    // 可寫的表中途失敗時，跳過的清單照樣附在錯誤後面（不被錯誤蓋掉）
+                    val ok = present.filter { host.writable(it) }
+                    val skipped = inTune.filter { it !in ok }
+                    scope.launch {
+                        val why = if (ok.isEmpty()) null else host.writeTables(ok)
+                        val skip = if (skipped.isEmpty()) null
+                            else CalText.format("cal_write_skipped", host.lang, skipped.size, skipped.joinToString { host.tune.definition(it)?.name ?: "#$it" })
+                        // 跳過的清單放前面：後面的錯誤再長也不會把它擠掉
+                        msg.text = listOfNotNull(skip, why).joinToString("\n").ifEmpty { CalText.get("cal_write_done", host.lang) }
+                        busy = false
+                    }
                 }
             }
         }
@@ -107,7 +121,11 @@ fun CalFrame(
             content()
             Spacer(Modifier.height(8.dp))
         }
-        msg.text?.let { Text(it, color = c.muted, fontSize = 11.5.sp, maxLines = 3, modifier = Modifier.padding(vertical = 4.dp)) }
+        // 訊息可能有兩段（跳過的表、錯誤）：不截行，太長就在這一塊裡捲
+        msg.text?.let {
+            Text(it, color = c.muted, fontSize = 11.5.sp,
+                modifier = Modifier.padding(vertical = 4.dp).heightIn(max = 96.dp).verticalScroll(rememberScrollState()).testTag("calMsg"))
+        }
     }
 }
 
