@@ -13,6 +13,7 @@
 | Windows | `.msi` | 安裝檔沒有簽章，Windows 跳出「Windows 已保護您的電腦」時，按「其他資訊」→「仍要執行」 |
 | macOS（Apple Silicon） | `.dmg` | 第一次被擋下時，到「系統設定 → 隱私權與安全性」按「強制打開」 |
 | Linux | `.tar.gz` | 解壓後執行 `install.sh` |
+| Linux（x86-64） | `.AppImage` | 加上執行權限直接開，不用安裝；命令列工具用 `./XenoBrex-<版本>-linux-x64.AppImage xbrex help`；無法用 FUSE 掛載的環境加 `--appimage-extract-and-run` |
 | iPad（iPadOS 15 以上） | `-ipad-unsigned.ipa` | 沒有簽章，不能直接點開安裝：用 AltStore、Sideloadly 等工具以自己的 Apple ID 簽署安裝 |
 
 ## 2. 匯入定義檔和金鑰

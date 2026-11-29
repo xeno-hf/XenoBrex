@@ -406,9 +406,36 @@ jobs:
           Check '預設（建桌面捷徑）' $true
           Say 'installcheck=OK'
 
+      # Linux：同一份程式另外包成 AppImage（單一檔案，加上執行權限就能跑，不用安裝）。
+      # appimagetool 與 runtime 用固定版本，下載後核對 SHA-256；這裡的 AppImage 一律用「解開再跑」的方式執行，不靠機器能不能用 FUSE 掛載。
+      - name: AppImage (Linux)
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          set -eu
+          v=$(grep '^xb.version=' gradle.properties | cut -d= -f2)
+          t="$RUNNER_TEMP/appimage" && mkdir -p "$t"
+          curl -fsSL -o "$t/appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSL -o "$t/runtime" https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $t/appimagetool" | sha256sum -c -
+          echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $t/runtime" | sha256sum -c -
+          chmod +x "$t/appimagetool"
+          name="XenoBrex-$v-linux-x64.AppImage"
+          # 先包在上傳範圍外面，檢查都過了才放進 dist（沒過的不會被上傳成安裝檔；檢查報告照樣留著）
+          tools/appimage.sh xb-app/build/compose/binaries/main/app/XenoBrex "$t/$name" "$t/appimagetool" "$t/runtime"
+          # 用 AppImage 本身自我檢查，命令列工具也要叫得起來
+          "$t/$name" --selfcheck "$PWD/sample/Demo.amx" "$PWD/selfcheck-appimage-${{ matrix.name }}.txt"
+          cat "selfcheck-appimage-${{ matrix.name }}.txt"
+          grep -qx 'result=OK' "selfcheck-appimage-${{ matrix.name }}.txt"
+          "$t/$name" xbrex help > "$t/xbrex-help.txt"
+          head -n 1 "$t/xbrex-help.txt" | grep -q '^xbrex:'
+          mv "$t/$name" "xb-app/build/dist/$name"
+
       - name: Checksums
         run: |
-          for f in ${{ matrix.installer }}; do
+          for f in ${{ matrix.installer }} xb-app/build/dist/*.AppImage; do
+            [ -e "$f" ] || continue
             if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi
           done | tee checksums-${{ matrix.name }}.txt
 
@@ -418,8 +445,10 @@ jobs:
           name: XenoBrex-${{ matrix.name }}
           path: |
             ${{ matrix.installer }}
+            xb-app/build/dist/*.AppImage
             checksums-${{ matrix.name }}.txt
             selfcheck-${{ matrix.name }}.txt
+            selfcheck-appimage-${{ matrix.name }}.txt
             installcheck-${{ matrix.name }}.txt
             window-${{ matrix.name }}.png
             dmg-window-${{ matrix.name }}.png

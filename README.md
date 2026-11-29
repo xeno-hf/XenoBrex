@@ -33,7 +33,7 @@ aRacer RC X 系列 ECU 的調校工具，有桌面版（Windows／macOS／Linux�
 
 ## 安裝
 
-到 [Releases](https://github.com/xeno-hf/XenoBrex/releases/latest) 下載安裝檔：Windows `.msi`、macOS（Apple Silicon）`.dmg`、Linux `.tar.gz`（解開後執行 `install.sh`）。
+到 [Releases](https://github.com/xeno-hf/XenoBrex/releases/latest) 下載安裝檔：Windows `.msi`、macOS（Apple Silicon）`.dmg`、Linux `.tar.gz`（解開後執行 `install.sh`）或 `.AppImage`（Linux x86-64；單一檔案，加上執行權限就能直接開，不用安裝；無法用 FUSE 掛載的環境加 `--appimage-extract-and-run` 執行）。
 
 或從原始碼安裝（Linux；需要 JDK 21）：
 

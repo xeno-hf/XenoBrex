@@ -33,7 +33,7 @@ A tuning tool for aRacer RC X series ECUs, for the desktop (Windows / macOS / Li
 
 ## Install
 
-Download an installer from [Releases](https://github.com/xeno-hf/XenoBrex/releases/latest): Windows `.msi`, macOS (Apple Silicon) `.dmg`, Linux `.tar.gz` (unpack and run `install.sh`).
+Download an installer from [Releases](https://github.com/xeno-hf/XenoBrex/releases/latest): Windows `.msi`, macOS (Apple Silicon) `.dmg`, Linux `.tar.gz` (unpack and run `install.sh`) or `.AppImage` (Linux x86-64; a single file: make it executable and run it, no install needed; where FUSE mounting is not available, run it with `--appimage-extract-and-run`).
 
 iPad (iPadOS 15 or later): download `XenoBrex-<version>-ipad-unsigned.ipa` and sign and install it with your own Apple ID using a tool such as AltStore or Sideloadly; the IPA cannot be installed by opening it directly. You can also build it from source on a Mac: `./xb-ios/app/build.sh device`.
 

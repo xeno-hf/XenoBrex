@@ -13,6 +13,7 @@ Download the installer for your system from [Releases](https://github.com/xeno-h
 | Windows | `.msi` | The installer is not signed. When "Windows protected your PC" appears, click "More info" → "Run anyway" |
 | macOS (Apple Silicon) | `.dmg` | If it is blocked the first time, go to System Settings → Privacy & Security and click "Open Anyway" |
 | Linux | `.tar.gz` | Unpack it and run `install.sh` |
+| Linux (x86-64) | `.AppImage` | Make it executable and run it, no install needed; the command-line tool is `./XenoBrex-<version>-linux-x64.AppImage xbrex help`; where FUSE mounting is not available, add `--appimage-extract-and-run` |
 | iPad (iPadOS 15 or later) | `-ipad-unsigned.ipa` | Not signed and cannot be installed by opening it: sign and install it with your own Apple ID using a tool such as AltStore or Sideloadly |
 
 ## 2. Import the definitions and keys
