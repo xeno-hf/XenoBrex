@@ -4,7 +4,7 @@
 
 A tuning tool for aRacer RC X series ECUs, for the desktop (Windows / macOS / Linux) and the iPad: open tune files, view, edit and compare tables, and tune live over the ECU's Wi-Fi.
 
-**Unofficial** third-party tool, not affiliated with aRacer. Changing the tuning password, restoring the stock tune and the QB full flash (experimental, off by default) happen only when you start and confirm them yourself.
+**Unofficial** third-party tool, not affiliated with aRacer. Once connected with writes enabled, a table edit is written to the ECU about 1.2 s after you stop; whole-tune writes, restores, the password change and the QB flash happen only when you press and confirm them yourself.
 
 ![Map crosshair following live data](docs/screenshots/map-crosshair.png)
 
@@ -12,67 +12,42 @@ A tuning tool for aRacer RC X series ECUs, for the desktop (Windows / macOS / Li
 
 ## Features
 
-- Open, edit, compare and save tune files (AMX / ASX / AMX2…): add, subtract, multiply, divide, set, LINEAR, SMOOTH, undo; raw values can be edited directly
-- Connect to the ECU: the whole calibration is read back first, and tuning writes open only after a complete read-back has been backed up (otherwise, with a file open, an "ECU read-only" dialog shows the reason and only offers Disconnect, and a connection made without a file is closed; a connection that drops during the read-back simply fails); edits are written about 1.2 s after you stop and read back to confirm; read/write whole tables; write the whole tune to the ECU; restore from the complete backup verified on this connection
-- Connect to the ECU without opening a tune file: a new tune file is made for the ECU's model and version (from the XTune template you imported; no network needed)
-- Restore the stock tune: gets the stock tune for this vehicle and version from aRacer's official server, writes the whole calibration to the ECU and reads it back to verify; the firmware is not touched, and tables the ECU refuses keep their current values
-- Change the tuning password
-- QB full flash (experimental; switch it on in Settings first): flashes aRacer's official firmware, IO configuration and stock tune into the ECU
-- The map shows where the engine is running (live data from the ECU or from ReX on a phone)
-- Function pages: idle, TPS learning, quick shifter, eBoost, backfire, auto warm-up, auto tune and more (depending on ECU model)
-- Convert to another version or vehicle with the `xbrex convert` command: the target's stock file is downloaded from aRacer's official server as the baseline, and tables that need your decision are listed
-- Sync server for [ReX](https://github.com/xeno-hf/ReX) on a phone: pairing code, encrypted connection; gives ReX tuning packs and receives recordings
-- `.xbx` project files (tune + notes + change log + ECU backups) and `.xbl` ride recordings (inspect and export with `xbrex ride`)
-- Command-line tool `xbrex` (English), installed together with the desktop app: version/vehicle conversion, `.xbl` inspection and export, ECU read-back and backups
-- iPad version: opening and editing files, connecting to the ECU and the ECU-writing functions above are all there; no command-line tool and no phone sync server; definitions can only be imported from an XTune package (keys can also be pasted in Settings), and connection backups go to the XenoBrex folder in the Files app
+- Open, edit, compare and save tune files (AMX / ASX / AMX2 …)
+- Live tuning over the ECU's Wi-Fi: writes are enabled only after the whole calibration is read back and a backup saved; the map shows where the engine is running
+- Connect without a tune file and get a new one made from the ECU
+- Restore the stock tune, change the tuning password, restore from a backup
+- QB full flash (experimental, off by default)
+- Function pages for idle, TPS learning, quick shifter and more
+- Command-line tool `xbrex` (desktop): convert versions / vehicles, read back and back up the ECU, troubleshooting
+- Sync server for the phone app [ReX](https://github.com/xeno-hf/ReX) (desktop): sends ReX the tuning pack and receives recordings
 - English, Traditional Chinese, Simplified Chinese, Japanese
 
-| Traditional Chinese | Function page |
+| Map crosshair (Traditional Chinese) | Function page |
 |---|---|
 | ![Map crosshair, Traditional Chinese](docs/screenshots/map-crosshair-zh.png) | ![Idle function page](docs/screenshots/function-page.png) |
 
-## Install
+## Download
 
-Download an installer from [Releases](https://github.com/xeno-hf/XenoBrex/releases/latest): Windows `.msi`, macOS (Apple Silicon) `.dmg`, Linux `.tar.gz` (unpack and run `install.sh`) or `.AppImage` (Linux x86-64; a single file: make it executable and run it, no install needed; where FUSE mounting is not available, run it with `--appimage-extract-and-run`).
+From [Releases](https://github.com/xeno-hf/XenoBrex/releases/latest):
 
-iPad (iPadOS 15 or later): download `XenoBrex-<version>-ipad-unsigned.ipa` and sign and install it with your own Apple ID using a tool such as AltStore or Sideloadly; the IPA cannot be installed by opening it directly. You can also build it from source on a Mac: `./xb-ios/app/build.sh device`.
+- **Windows**: `.msi`
+- **macOS (Apple Silicon)**: `.dmg`
+- **Linux**: `.AppImage` (x86-64; make it executable and run it), or `.tar.gz` (unpack and run `install.sh`)
+- **iPad (iPadOS 15+)**: `-ipad-unsigned.ipa`; sign and install it with your own Apple ID using Sideloadly, AltStore or similar
 
-Or install from source (Linux; needs JDK 21):
+The installers are unsigned; allow the app by hand the first time on Windows and macOS.
 
-```sh
-git clone https://github.com/xeno-hf/XenoBrex.git
-cd XenoBrex
-./install.sh
-```
+XenoBrex ships no aRacer definition files or keys; on first use, import your own XTune (Android) package (the files are only read, nothing in it is run). The built-in monitoring-channel table is for live display, recording and playback only; see [NOTICE.md](NOTICE.md).
 
-The installers are not signed; Windows and macOS will ask you to allow them on first launch.
+**Every function that writes to the ECU is untested on a real vehicle; use it at your own risk.** The iPad version has not run on a real iPad or been connected to an ECU.
 
 ## Guides
 
-[Getting started](docs/guides/getting-started.en.md), [Connect to the ECU and tune live](docs/guides/live-tuning.en.md), [FAQ](docs/guides/faq.en.md). Questions and ideas are welcome in [Discussions](https://github.com/xeno-hf/XenoBrex/discussions).
-
-## Definition files and keys
-
-XenoBrex ships no aRacer calibration definition files (ControlFile) or keys; use your own:
-
-- Import them from your own XTune (Android) package (`.xapk` / `.apks`). The files are only read; nothing in the package is run.
-- Or choose a definition folder (desktop) and paste the keys yourself.
-
-The app does embed a monitoring-channel table (channel names, IDs, scaling, units and default channels) for live display, recording and playback only. It is not a calibration definition file and cannot be opened as one; see [NOTICE.md](NOTICE.md).
-
-`sample/` has a hand-made demo set (not data from any ECU) to try the app:
-
-```sh
-XB_DEFINITIONS=sample/definitions ./gradlew :xb-app:run --args="sample/Demo.amx"
-```
-
-## Safety
-
-- Connecting reads the whole calibration back first; tuning writes (table edits, whole-table writes, Write to ECU, backup restore, factory tune) open only after a complete read-back has been backed up and the backup checked. Nothing is written if the tune version or model differs from the ECU; tables the ECU refuses are no longer sent to it (edits to them stay in the file only); you can write back the complete backup verified on this connection.
-- Changing tables changes how the engine runs. Tune somewhere safe with the vehicle stopped; you are responsible for your settings.
-- **Everything that writes to the ECU (live tuning, whole-calibration write, backup restore, stock tune restore, tuning password change, QB flash) has not been tested on a real vehicle; use it at your own risk.** Before first use, confirm your backup and restore flow.
-- The QB flash erases the ECU and then writes the official firmware and stock tune; the tuning password is expected to go back to the factory 888888 (the app does not check this). If it is interrupted or fails, the ECU may need to be flashed again before it will boot.
-- The iPad version has not been run on a physical iPad and has never been connected to an ECU.
+- [Getting started](docs/guides/getting-started.en.md)
+- [Connect to the ECU and tune live](docs/guides/live-tuning.en.md)
+- [Write protection and limits](docs/safety.en.md)
+- [FAQ](docs/guides/faq.en.md)
+- Questions and ideas: [Discussions](https://github.com/xeno-hf/XenoBrex/discussions)
 
 ## Build
 
@@ -83,6 +58,8 @@ Requires JDK 21.
 ./gradlew :xb-app:run          # run
 ./gradlew :xb-app:packageMsi   # package; packageDmg on macOS, packageTarGz on Linux
 ```
+
+`sample/` has a hand-made demo set (not data from any ECU): `XB_DEFINITIONS=sample/definitions ./gradlew :xb-app:run --args="sample/Demo.amx"`
 
 ## Modules
 
