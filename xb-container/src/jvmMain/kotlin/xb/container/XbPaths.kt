@@ -32,6 +32,11 @@ object XbPaths {
     /** 沒設定時的定義檔資料夾。環境變數 `XB_DEFINITIONS` 優先。 */
     fun defaultDefinitionsDir(): File {
         System.getenv("XB_DEFINITIONS")?.let { return File(it) }
+        return importedDefinitionsDir()
+    }
+
+    /** 匯入 XTune 安裝檔用的定義檔資料夾：程式自己管理，匯入時整個換掉。不看 `XB_DEFINITIONS`——那是使用者自己的資料夾，匯入不動它。 */
+    fun importedDefinitionsDir(): File {
         return when {
             os().contains("win") -> File(System.getenv("APPDATA") ?: home().path, "XenoBrex/definitions")
             os().contains("mac") -> File(home(), "Library/Application Support/XenoBrex/definitions")

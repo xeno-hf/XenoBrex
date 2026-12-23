@@ -6,7 +6,7 @@ import java.io.InputStream
 import java.io.OutputStream
 
 /**
- * ReX ↔ XB 同步（2026-11-16）。XB 是伺服器（預設 port 6680），ReX 連過去。
+ * ReX ↔ XB 同步。XB 是伺服器（預設 port 6680），ReX 連過去。
  *
  * 每條連線先送 `RXSYNC1\n`，接著是明文的握手訊息（`len u32 LE | UTF-8 key=value 每行一筆`），
  * 握手完之後兩個方向都換成 [SealedOutputStream]／[SealedInputStream]。

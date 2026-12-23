@@ -8,7 +8,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 
 /** ECU WiFi 模組的 TCP 6666（ProLink 幀）。做法同 ReX `TcpTransport`。 */
-class TcpTransport private constructor(private val socket: Socket, private val writeTimeoutMs: Long) : Transport {
+class TcpTransport internal constructor(private val socket: Socket, private val writeTimeoutMs: Long) : Transport {
     private val input = socket.getInputStream()
     private val output = socket.getOutputStream()
     private val buf = ByteArray(8192)
@@ -18,7 +18,7 @@ class TcpTransport private constructor(private val socket: Socket, private val w
     /**
      * 寫入期限：阻塞式 socket 的寫入沒有逾時（SO_TIMEOUT 只管讀）。對端不收、送出緩衝滿了，寫入會一直卡著——上層等回覆的計時還沒開始，
      * 卡著的那一幀又占著送幀的鎖，心跳、斷線收尾都排在它後面。超過 [writeTimeoutMs] 還沒寫完就把 socket 關掉：卡住的寫入丟例外，
-     * 上層照斷線處理（iOS 的傳輸用 SO_SNDTIMEO 做同一件事）。「寫完」和「逾時關線」只有一個會成立（[settled]）。
+     * 上層照斷線處理（iOS 的傳輸用 SO_SNDTIMEO 做同一件事）。「寫完」和「逾時關線」只有一個會成立（`settled`）。
      */
     private fun write(bytes: ByteArray) {
         val settled = java.util.concurrent.atomic.AtomicBoolean(false)

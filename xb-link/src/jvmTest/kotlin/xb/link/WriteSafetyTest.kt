@@ -62,8 +62,14 @@ class WriteSafetyTest {
         override suspend fun send(bytes: ByteArray, onDelivering: () -> Unit) {
             awaitDispatch()
             currentCoroutineContext().ensureActive()
-            onDelivering(); send(bytes)
+            if (brokenBeforeDelivery) throw rx.protocol.IOException("synthetic: socket closed")
+            onDelivering()
+            if (brokenAfterDelivery) throw rx.protocol.IOException("synthetic: broken pipe")
+            send(bytes)
         }
+        /** 連線已經壞了：交付之前就失敗（一個位元組都沒送），或交付之後才失敗。 */
+        @Volatile var brokenBeforeDelivery = false
+        @Volatile var brokenAfterDelivery = false
         override suspend fun receive(): ByteArray? = input.receiveCatching().getOrNull()
         override fun close() { input.close() }
         fun writes() = sent.count { it.canId == CanId.rpc(node) }
@@ -269,6 +275,24 @@ class WriteSafetyTest {
             val r = link.changePassword(888888, 123456)
             assertEquals("stopped", r)
             assertEquals(before, wire.sent.size)
+        } finally { link.close() }
+    }
+
+    /**
+     * 改密碼的那一幀交付之前連線就壞了：確定沒送，回「not sent」，之後照樣可以再改。交付之後才壞的往外丟（結果不明），
+     * 而且這條連線不再改。
+     */
+    @Test fun aPasswordChangeThatFailsBeforeDeliveryWasNotSent(): Unit = runBlocking {
+        val wire = Wire(); val link = EcuLink(wire, this, timing)
+        try {
+            link.connect(888888)
+            wire.brokenBeforeDelivery = true
+            val r = link.changePassword(888888, 123456)
+            assertTrue(r != null && r.startsWith("not sent"), "$r")
+            wire.brokenBeforeDelivery = false; wire.brokenAfterDelivery = true
+            assertFailsWith<java.io.IOException> { link.changePassword(888888, 123456) }
+            wire.brokenAfterDelivery = false
+            assertTrue(link.changePassword(888888, 123456)!!.contains("reconnect"))
         } finally { link.close() }
     }
 
@@ -601,7 +625,7 @@ class WriteSafetyTest {
 
     /**
      * 等登入回覆的期間換了一顆 ECU（心跳的 node 變了）：晚到的成功回覆不算現在這一顆的登入——登入走不帶 node 的系統通道，
-     * 回覆認不出是哪一顆回的，所以登入綁定送出時的連線世代（Sol 第 35 輪 should-fix：之前成功回覆會把換代時清掉的登入又設回來）。
+     * 回覆認不出是哪一顆回的，所以登入綁定送出時的連線世代（之前成功回覆會把換代時清掉的登入又設回來）。
      */
     @Test fun aLoginReplyThatArrivesAfterAnEcuSwapDoesNotLogInTheNewEcu() = runBlocking {
         val input = Channel<ByteArray>(Channel.UNLIMITED)
@@ -647,7 +671,7 @@ class WriteSafetyTest {
 
     /**
      * 晚到的第一個心跳：開線時沒聽到心跳，握手與登入照預設的 node 1 做；node 1 的心跳在登入送出後、成功回覆前才到。
-     * 這是確認預設的 node，不是換了一顆 ECU——登入照樣成功、可以授權（Sol 第 36 輪 B1：登入綁世代之後，這個順序被當成換 ECU、合法的登入變成失敗）。
+     * 這是確認預設的 node，不是換了一顆 ECU——登入照樣成功、可以授權（登入綁世代之後，這個順序被當成換 ECU、合法的登入變成失敗）。
      */
     @Test fun aLateFirstHeartbeatOfTheAssumedNodeDoesNotInvalidateTheLogin() = runBlocking {
         val (transport, _) = loginWire { f, input -> if (isLogin(f)) { input.trySend(heartbeat(1)); input.trySend(loginOk) } }
@@ -694,7 +718,7 @@ class WriteSafetyTest {
         } finally { link.close() }
     }
 
-    // ---- 第 38 輪：QB 每一幀綁定開始時的連線世代（Sol 第 36、37 輪的 blocker；2026-11-28 裁決照「每一幀都核對，換了就停」做）----
+    // ---- QB 每一幀綁定開始時的連線世代（每一幀都核對，換了就停）----
 
     private fun isQb(f: Frame) = f.canId == CanId.SYS && f.dlc == 1 && f.u8(0) == 0x50
     private val qbAck = Frame(CanId.LOGIN_REPLY, byteArrayOf(0x51, 0)).encode()

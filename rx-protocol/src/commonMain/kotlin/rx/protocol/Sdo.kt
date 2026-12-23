@@ -124,7 +124,7 @@ class SdoUpload(
         if (s == S.DONE) return Step.Wait
         Sdo.parseAbort(fr)?.let {
             // 指名**別的**物件的 abort 不是這一筆的回覆（例如上一筆逾時的讀取遲到的回覆）：不理，繼續等自己的（同 [SdoDownload]）。
-            // 沒指名物件的（index／sub 都是 0）照收：實車對小讀的 abort 不帶物件位址（2026-09-20 的紀錄 `80 00 00 00 00 00 00 08`），
+            // 沒指名物件的（index／sub 都是 0）照收：實車對小讀的 abort 不帶物件位址（例 `80 00 00 00 00 00 00 08`），
             // 分不出是哪一筆的，當成這一筆失敗（保守的方向）。要靠「物件不存在」放行的地方，得自己再核對 abort 指名的就是那個物件
             if ((it.index != index || it.sub != sub) && (it.index != 0 || it.sub != 0)) return Step.Wait
             s = S.DONE; return Step.Failed(it.toString(), it)

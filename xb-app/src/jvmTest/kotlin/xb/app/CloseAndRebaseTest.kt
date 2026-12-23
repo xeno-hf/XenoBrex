@@ -318,7 +318,7 @@ class CloseAndRebaseTest {
             } finally { close(ctrl, this, f.state) }
         }
     }
-    // ---- iPad 進背景收尾、收尾合併、背景時間到期、QB 保活（Sol 第 2 輪 B1～B5） ----
+    // ---- iPad 進背景收尾、收尾合併、背景時間到期、QB 保活 ----
 
     @Test fun settleDuringAWholeImageWriteWaitsForItAndReportsEachRequestOnce() = runBlocking {
         Fixture().use { f ->

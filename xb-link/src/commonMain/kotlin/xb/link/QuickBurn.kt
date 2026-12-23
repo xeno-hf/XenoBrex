@@ -4,8 +4,7 @@ import rx.protocol.CanId
 import rx.protocol.Frame
 
 /**
- * QB（Quick Burn）：韌體＋IO＋校正整顆燒錄的協定。照 XTune與 STX 2.3.36
- * （`SOF_Analyze`、`HexInfCenter`、`Task_SOFFlash_Process`），幀與預期回覆跟 STX 宿主產生的逐 byte 相同（見測試）。
+ * QB（Quick Burn）：韌體＋IO＋校正整顆燒錄的協定，照 XTune 與 STX 的做法；幀與預期回覆跟 STX 產生的逐 byte 相同（見測試）。
  * 這裡只產生要送的幀和每一組的預期回覆；送出、等回覆、出錯停下由連線那一層做（XB `EcuLink`、ReX `Session`）。
  * 實驗功能：沒有在實車上驗證，失敗可能讓 ECU 停在 bootloader，要再整顆燒一次才能用。
  */
@@ -198,7 +197,7 @@ object QuickBurn {
         return out
     }
 
-    /** 等的是不是這一組的回覆（0x6A0，指令碼相同；有段號的段號也要相同）。同 11/17 實車 writer。 */
+    /** 等的是不是這一組的回覆（0x6A0，指令碼相同；有段號的段號也要相同）。 */
     fun isReplyFor(g: Group, f: Frame): Boolean {
         val e = g.expected; val d = f.data
         return f.canId == CanId.LOGIN_REPLY && d.isNotEmpty() && d[0] == e[0] && (e.size < 3 || (d.size >= 3 && d[1] == e[1]))

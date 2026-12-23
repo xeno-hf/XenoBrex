@@ -15,7 +15,7 @@ import rx.protocol.Sdo
 import kotlin.concurrent.Volatile
 import kotlin.math.roundToLong
 
-/** 給離線重播 用的通道值來源：absid＋cell → raw。 */
+/** 給離線重播用的通道值來源：absid＋cell → raw。 */
 fun interface ValueSource {
     fun raw(absid: Int, cellSize: Int, tMs: Long): Long
 }
@@ -244,7 +244,7 @@ class LogReplayTransport(
                         d[1] = addr.toByte(); d[2] = (addr ushr 8).toByte(); d[3] = sub.toByte(); v.copyInto(d, 4)
                         emit(Frame(CanId.rpcReply(deviceType), d)); return
                     }
-                    // 一般錯誤的 abort 照實車不帶物件位址（2026-09-20：`80 00 00 00 00 00 00 08`）；物件不存在的帶（[abortEchoesObject] 可關掉）
+                    // 一般錯誤的 abort 照實車不帶物件位址（例：`80 00 00 00 00 00 00 08`）；物件不存在的帶（[abortEchoesObject] 可關掉）
                     if (v != null) { emit(Sdo.abortFrame(CanId.rpcReply(deviceType), 0, 0, 0x08000000L)); return }
                     if (abortEchoesObject) emit(Sdo.abortFrame(CanId.rpcReply(deviceType), addr, sub, 0x06020000L))
                     else emit(Sdo.abortFrame(CanId.rpcReply(deviceType), 0, 0, 0x06020000L))
@@ -299,7 +299,7 @@ class LogReplayTransport(
 }
 
 /**
- * 用一份真實 loga 當離線重播 的值來源（物理值 → 官方公式反推 raw；位元容器由位元欄組回）。
+ * 用一份真實 loga 當離線重播的值來源（物理值 → 官方公式反推 raw；位元容器由位元欄組回）。
  * 依 Time 欄循環播放。
  */
 class LogaValueSource(

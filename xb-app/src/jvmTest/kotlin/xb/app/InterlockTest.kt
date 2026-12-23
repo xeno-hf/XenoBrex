@@ -293,7 +293,7 @@ class InterlockTest {
         assertFalse(Host(tune(mapOf(14 to 0L)), EcuPlatform.MINI_X.node, online = true).usable(item(EcuPlatform.MINI_X)))
     }
 
-    // ---- 第 30 輪（Sol 第 29 輪）----
+    // ---- 其他情境 ----
 
     /**
      * 功能頁的位元開關只管自己那一個位元。表 42 的 bit 4 是先前從表格編輯器打開、互斥沒過留著的修改；從回火頁再開 bit 2，互斥又沒過：
@@ -370,7 +370,7 @@ class InterlockTest {
         assertEquals(listOf(42), Host(mini, EcuPlatform.MINI_X.node, online = true, unreadable = setOf(42)).unreadable(backfireMini))
     }
 
-    // ---- 第 31 輪（Sol 第 30 輪）----
+    // ---- 其他情境 ----
 
     /**
      * 功能專頁照表號找表，表號是照 Mini X／Super X、X2 世代排的；別的平台同號常常是別的設定。
@@ -560,7 +560,7 @@ class InterlockTest {
         }
     }
 
-    // ---- 第 32 輪（Sol 第 31 輪）----
+    // ---- 其他情境 ----
 
     /**
      * 功能專頁裡嵌的表格編輯器是宿主整個 App 共用的那一個。一張表都沒有時，頁面這一層（PageHost）就說缺表，不把空清單交給宿主
@@ -685,7 +685,7 @@ class InterlockTest {
         assertTrue(Host(tune(mapOf(14 to 0L)), mini, online = false).unreadable(service).isEmpty())
     }
 
-    // ---- 第 33 輪（Sol 第 32 輪）----
+    // ---- 其他情境 ----
 
     /**
      * XB：功能專頁裡嵌的油圖只能改那一頁給的表，**看實際會改的那張表**。油圖的動態軸改的是軸的來源表（別的油圖也用它），
@@ -731,7 +731,7 @@ class InterlockTest {
         assertFalse(xb.calui.sameTarget<String>(null, 4, "A1"), "沒有記下打開時的表")
     }
 
-    // ---- 第 34、35 輪（Sol 第 33、34 輪）：XB 功能專頁開著時的復原、換檔、共用的表格編輯器 ----
+    // ---- XB 功能專頁開著時的復原、換檔、共用的表格編輯器 ----
 
     /** 功能專頁自己的宿主（[CalPanel] 建的同一種；沒連 ECU），包成那一頁看到的樣子。頁上的控制項都經過它改表。 */
     private fun pageHost(state: AppState, item: CalItems.Item): CalHost = xb.calui.PageHost(
@@ -746,7 +746,7 @@ class InterlockTest {
     /**
      * XB：功能專頁開著的期間——不管現在這個分頁有沒有嵌的表格編輯器——只能復原**這一頁自己的操作**留下的紀錄，照紀錄的來源認。
      * 進來之前在全部表改的表、進來之後背景同步從 ECU 換進來的頁外表，都不是這一頁的修改：從這裡復原會把那張表改回去、
-     * 即時調校中送進 ECU（Sol 第 33 輪 B1、第 34 輪 B1）。離開功能專頁之後照常依序復原。
+     * 即時調校中送進 ECU。離開功能專頁之後照常依序復原。
      */
     @Test fun aFeaturePageOnlyUndoesItsOwnEdits() {
         withState("AMX", "S3", miniNames) { state ->
@@ -811,7 +811,7 @@ class InterlockTest {
 
     /**
      * XB：離線存檔會換一個新的 Tune（復原紀錄是空的）。功能專頁還開著：存檔之後在頁上做的修改照樣是這一頁的、可以從頁上復原
-     * （之前用筆數當界線，界線留在舊的 Tune 上，存檔後第一筆修改復原不了；Sol 第 34 輪 should-fix）。
+     * （之前用筆數當界線，界線留在舊的 Tune 上，存檔後第一筆修改復原不了）。
      */
     @Test fun aPageEditAfterAnOfflineSaveCanBeUndoneOnThePage() {
         withState("AMX", "S3", miniNames) { state ->
@@ -831,7 +831,7 @@ class InterlockTest {
     /**
      * XB：換了檔案（開檔、採用直接連 ECU 產生的新檔），上一份檔案的功能專頁一定結束——不靠開檔後的選表來關
      * （搜尋字讓清單是空的時候不會選表）。之前舊平台的頁會繼續畫在新檔上：SxS 的渦輪頁開著再開 Mini X 的檔，
-     * 增壓開關改到的是 Mini X 的 #1463（另一個設定；Mini X 不核對表名）。還拿著舊宿主的頁面工作也改不到新檔（Sol 第 34 輪 B2）。
+     * 增壓開關改到的是 Mini X 的 #1463（另一個設定；Mini X 不核對表名）。還拿著舊宿主的頁面工作也改不到新檔。
      */
     @Test fun openingAnotherFileClosesTheFeaturePage() {
         val dir = java.nio.file.Files.createTempDirectory("xb-switch-test").toFile()
@@ -900,11 +900,11 @@ class InterlockTest {
         }
     }
 
-    // ---- 第 36 輪（Sol 第 35 輪）----
+    // ---- 其他情境 ----
 
     /**
      * XB：上一頁還沒收掉的工作（等 ECU 回覆的協程）手上還是上一頁的宿主。換到另一項之後它不能再改表——那時的編輯會被記成新的那一頁的修改
-     * （復原紀錄的來源是「現在開著的那一頁」），新的那一頁就能復原、送出這張頁外的表（Sol 第 35 輪 B2：噴嘴校正等最後的回覆時切到風扇頁）。
+     * （復原紀錄的來源是「現在開著的那一頁」），新的那一頁就能復原、送出這張頁外的表（噴嘴校正等最後的回覆時切到風扇頁）。
      * 宿主帶著自己是哪一次開著的哪一頁，動手之前核對。
      */
     @Test fun aPreviousPagesHostCannotEditOnceAnotherPageIsOpen() {
@@ -928,7 +928,7 @@ class InterlockTest {
     }
 
     /**
-     * XB：全部表上打到一半、還沒提交的字不帶進功能專頁（不然在頁上嵌的表格編輯器裡提交，會算成那一頁的修改；Sol 第 35 輪 should-fix）。
+     * XB：全部表上打到一半、還沒提交的字不帶進功能專頁（不然在頁上嵌的表格編輯器裡提交，會算成那一頁的修改）。
      * 換到另一項、關掉功能專頁也一樣清掉。沒開著功能專頁時點清單上已經選著的那張表：照舊，打到一半的字還在。
      */
     @Test fun aHalfTypedNumberDoesNotFollowIntoOrOutOfAFeaturePage() {
@@ -963,7 +963,6 @@ class InterlockTest {
 
     /**
      * XB：嵌的表格編輯器離開畫面（同一頁切到沒有嵌的編輯器的分頁），在它的格子裡打到一半的字一起作廢——不留到下次切回來、表號剛好一樣時再出現
-     * （Sol 第 37 輪 should-fix）。
      */
     @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
     @Test fun leavingAnEmbeddedTabDropsItsHalfTypedNumber() {
@@ -986,7 +985,7 @@ class InterlockTest {
     /**
      * XB：延後才執行的動作（另存與比較的選檔視窗、補金鑰之後的重試）綁定發起時的檔案；表格編輯器畫面上的回呼綁定畫面畫出來那一刻的
      * 檔案、功能專頁與表。這期間換了（iPad 從別的 App 打開檔案是非同步進來的；換檔、換頁、換表發生在兩次重畫之間）就不執行
-     * （Sol 第 35 輪 should-fix：另存會把另一份檔案存到替這一份選的檔名底下；舊畫面的按鈕會改到新檔案、新選的表）。存檔不算換檔。
+     * （另存會把另一份檔案存到替這一份選的檔名底下；舊畫面的按鈕會改到新檔案、新選的表）。存檔不算換檔。
      */
     @Test fun delayedActionsAndEditorCallbacksAreBoundToTheirFileAndView() {
         withState("AMX", "S3", miniNames) { state ->
@@ -1032,7 +1031,6 @@ class InterlockTest {
     /**
      * 表格編輯器的模態框一次只顯示一個（兩邊宿主共用的判斷；ReX 的 TablesEditor 用它）。還原原廠的確認是背景準備好才出現的：
      * 那時已經有別的框開著（數值框、還原備份或停止調校的確認、選表）就排在後面，不疊在上面、也不取代它；那個框關掉才輪到它
-     * （Sol 第 34 輪 should-fix）。
      */
     @Test fun onlyOneModalShowsAndAPreparedStockRestoreWaitsItsTurn() {
         fun m(picking: Boolean = false, value: Boolean = false, session: Boolean = false, stock: Boolean = false) = xb.calui.modalToShow(picking, value, session, stock)

@@ -326,8 +326,13 @@ class AppState(
     val lang: String get() = I18n.lang.labelTag
     val tune: Tune? get() = session?.tune
 
-    private fun loadPack(dir: Path): DefinitionPack? =
-        if (dir.isDirectory()) DefinitionPack(dir, { container }).takeIf { it.complete } else null
+    private fun loadPack(dir: Path): DefinitionPack? {
+        // 上次匯入換檔換到一半程式就結束的話，先把那一套收好再讀
+        val finished = !samePath(dir, importDir) || runCatching { XTunePackage.recoverInterrupted(importDir) { container } }.getOrDefault(false)
+        return if (dir.isDirectory()) DefinitionPack(dir, { container })
+            // 收不完、而且金鑰打不開現在這一套：當成還沒設定，畫面會請使用者重新匯入
+            .takeIf { it.complete && (finished || it.fits(every = true)) } else null
+    }
 
     // ---- 金鑰 ----
 
@@ -380,16 +385,23 @@ class AppState(
      */
     fun importXTune(file: Path): String? {
         val r = try { XTunePackage.read(file) } catch (e: XTuneImportException) { return e.message }
-        try { keyVault.save(r.keys) } catch (e: Exception) { return tr("keys.err.save", e.message) }
-        keys = r.keys
-        keysLoadError = null
+        val previous = keys
+        var saveFailed: String? = null
+        var keyTouched = false
+        fun saveKeys() = try { keyTouched = true; keyVault.save(r.keys); keys = r.keys; keysLoadError = null } catch (e: Exception) { saveFailed = tr("keys.err.save", e.message); throw e }
         var wrote = 0
         if (pack == null || settings.definitionsDir.toPathOrNull()?.let { samePath(it, importDir) } == true) {
+            // 定義檔都準備好、要換上去之前才存金鑰；換不成就把金鑰換回來，不留下新金鑰配舊定義檔
             try {
-                wrote = XTunePackage.installDefinitions(r, importDir)
-            } catch (e: Exception) { return tr("defs.err.write", importDir.toString(), e.message) }
+                wrote = XTunePackage.installDefinitions(r, importDir, storedKeys = { container }, beforeSwap = ::saveKeys)
+            } catch (e: Exception) {
+                // 原本就沒有金鑰（或讀不到）的不刪新存的：不能把讀不到當成沒有
+                if (keyTouched && previous != null) try { keyVault.save(previous); keys = previous }
+                    catch (k: Exception) { return tr("defs.err.write", importDir.toString(), e.message) + "\n" + tr("keys.err.save", k.message) }
+                return saveFailed ?: tr("defs.err.write", importDir.toString(), e.message)
+            }
             if (!setDefinitionsDir(importDir)) return error.also { error = null }
-        }
+        } else try { saveKeys() } catch (e: Exception) { return saveFailed }
         val prompt = keyPrompt
         keyPrompt = null
         message = if (wrote > 0) tr("msg.importedBoth", wrote) else tr("msg.importedKeys")

@@ -12,6 +12,7 @@ import xb.container.TuneOpenException
 import xb.container.XbxProject
 import xb.container.open
 import xb.container.file
+import xb.container.recoverInterrupted
 import xb.tune.AdjustOp
 import xb.tune.AxisLookup
 import xb.tune.Cell
@@ -82,14 +83,32 @@ internal const val LANG = "en-US"
 internal fun fail(msg: String): Nothing { System.err.println(msg); exitProcess(1) }
 
 internal fun pack(): DefinitionPack {
-    val dir = xb.container.XbPaths.definitionsDir()
+    val dir = definitionsDir()
     if (!dir.isDirectory) fail("Definitions folder not found: $dir")
+    if (!usable(dir)) fail(INTERRUPTED_IMPORT)
     return DefinitionPack(dir, keys)
 }
 
-/** 定義檔資料夾不在就是 null；給 sync serve 用，不能像 [pack] 一樣結束整個程式。 */
+/** 定義檔資料夾不在（或不能用）就是 null；給 sync serve 用，不能像 [pack] 一樣結束整個程式。 */
 internal fun packOrNull(): DefinitionPack? =
-    xb.container.XbPaths.definitionsDir().takeIf { it.isDirectory }?.let { DefinitionPack(it, keys) }
+    definitionsDir().takeIf { it.isDirectory && usable(it) }?.let { DefinitionPack(it, keys) }
+
+/**
+ * 上次匯入換檔換到一半被結束的話，先收好再讀。只看匯入用的那個資料夾，而且一個程序只做一次：
+ * `sync serve` 會一直開著，之後別的 XenoBrex 正在匯入時不能去動它的暫存。
+ */
+private val importedDefinitionsReady: Boolean by lazy {
+    val dir = xb.container.XbPaths.importedDefinitionsDir()
+    // 收不完、而且金鑰打不開現在這一套：不拿來用（同桌面版）
+    (xb.container.XTunePackage.recoverInterrupted(dir) { keys } || !dir.isDirectory || DefinitionPack(dir, keys).fits(every = true))
+        .also { if (!it) System.err.println("Warning: $INTERRUPTED_IMPORT") }
+}
+private const val INTERRUPTED_IMPORT = "An earlier XTune import was interrupted and the imported definitions cannot be read with the stored keys; run xbrex import again, then restart xbrex sync serve if it is running"
+
+private fun isImported(dir: File) = dir.absoluteFile.normalize() == xb.container.XbPaths.importedDefinitionsDir().absoluteFile.normalize()
+private fun usable(dir: File) = !isImported(dir) || importedDefinitionsReady
+
+private fun definitionsDir(): File = xb.container.XbPaths.definitionsDir().also { if (isImported(it)) importedDefinitionsReady }
 
 /** 使用者的金鑰；沒有設就是 null，只能開未加密的檔案。 */
 internal val keys by lazy { KeyStore.load()?.container }

@@ -67,6 +67,33 @@ class TcpTransportTest {
         }
     }
 
+    /** 寫入比期限久、但最後正常返回的 socket（不丟例外）：記得有沒有被關掉。 */
+    private class SlowSocket(private val writeMs: Long) : Socket() {
+        @Volatile var wasClosed = false
+        override fun setTcpNoDelay(on: Boolean) {}
+        override fun setReceiveBufferSize(size: Int) {}
+        override fun setSendBufferSize(size: Int) {}
+        override fun setSoTimeout(timeout: Int) {}
+        override fun connect(endpoint: SocketAddress, timeout: Int) {}
+        override fun getInputStream() = ByteArrayInputStream(byteArrayOf())
+        override fun getOutputStream() = object : java.io.OutputStream() {
+            override fun write(b: Int) {}
+            override fun write(b: ByteArray, off: Int, len: Int) { Thread.sleep(writeMs) }
+        }
+        override fun isClosed() = wasClosed
+        override fun close() { wasClosed = true }
+    }
+
+    /** 期限先到、把 socket 關了，寫入卻剛好正常返回：照樣要回失敗，呼叫端不能拿著一條已經關掉的連線以為送成了。期限內寫完的不受影響。 */
+    @Test fun aWriteThatReturnsAfterTheDeadlineClosedTheSocketStillFails() = runBlocking {
+        val slow = SlowSocket(writeMs = 400)
+        assertFailsWith<IOException> { TcpTransport.connect("127.0.0.1", factory = Factory(slow), writeTimeoutMs = 50).send(byteArrayOf(1)) {} }
+        assertEquals(true, slow.wasClosed)
+        val quick = SlowSocket(writeMs = 0)
+        TcpTransport.connect("127.0.0.1", factory = Factory(quick), writeTimeoutMs = 5_000).send(byteArrayOf(1)) {}
+        assertEquals(false, quick.wasClosed)
+    }
+
     @Test fun successfulConnectionTransfersOwnership() = runBlocking {
         val socket = FakeSocket()
         val transport = TcpTransport.connect("127.0.0.1", factory = Factory(socket))

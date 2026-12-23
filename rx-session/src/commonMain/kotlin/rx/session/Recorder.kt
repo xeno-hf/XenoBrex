@@ -402,12 +402,12 @@ class Recorder(
             append('"')
         }
 
-        /** 同一秒內第二筆（停了馬上再錄）加 _2、_3…，不蓋掉前一筆。 */
-        fun newSessionDir(root: Path, label: String, wall: Long = WallClock.nowMs()): Path {
+        /** 同一秒內第二筆（停了馬上再錄）加 _2、_3…，不蓋掉前一筆。[taken]＝資料夾不在、但也不能用的名稱。 */
+        fun newSessionDir(root: Path, label: String, wall: Long = WallClock.nowMs(), taken: (String) -> Boolean = { false }): Path {
             val base = "${label}_${WallClock.format(wall, "yyyyMMdd_HHmmss")}"
             var dir = Path(root, base)
             var n = 2
-            while (SystemFileSystem.exists(dir)) dir = Path(root, "${base}_${n++}")
+            while (taken(dir.name) || SystemFileSystem.exists(dir)) dir = Path(root, "${base}_${n++}")
             return dir
         }
     }

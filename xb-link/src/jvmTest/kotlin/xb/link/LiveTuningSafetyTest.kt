@@ -2076,7 +2076,7 @@ class LiveTuningSafetyTest {
         } finally { live.close(); coroutineContext.cancelChildren() }
     }
 
-    // ---- 第 15 輪：一條通道（Sol 第 14 輪 blocker 1–7、should-fix 1） ----
+    // ---- 一條通道 ----
 
     /***/
     private class Hooked(val t: Tune) : LiveEditor {
@@ -2095,7 +2095,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B1：背景同步正在讀表時按了清除（命令排著還沒送）：同步讀完不能搶在命令前面整張換掉編輯器、解鎖；
+     * 背景同步正在讀表時按了清除（命令排著還沒送）：同步讀完不能搶在命令前面整張換掉編輯器、解鎖；
      * 讀的期間使用者的修改照收，命令沒送就放回待送，之後照樣送出。
      */
     @Test fun aClearQueuedDuringABackgroundReadDoesNotLetTheSyncUnlockFirst() = runBlocking<Unit> {
@@ -2120,7 +2120,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close(); coroutineContext.cancelChildren() }
     }
 
-    /** B2：全寫排在一筆讀回不同的普通寫入後面：普通寫入之後的背景同步不能吃掉全寫；全寫照樣每一列都送。 */
+    /** 全寫排在一筆讀回不同的普通寫入後面：普通寫入之後的背景同步不能吃掉全寫；全寫照樣每一列都送。 */
     @Test fun aWriteAllQueuedBehindAMismatchedWriteStillSendsEveryRow() = runBlocking<Unit> {
         val start = listOf(listOf(10L), listOf(20L))
         val t = grid(1, start)
@@ -2143,7 +2143,7 @@ class LiveTuningSafetyTest {
         } } finally { gate.countDown(); live.close(); coroutineContext.cancelChildren() }
     }
 
-    /** B3：寫入被 ECU 拒絕（abort）的表打開時不整張換掉：沒送的修改留在編輯器，不讀也不提示；整包寫入改用 ECU 現值。 */
+    /** 寫入被 ECU 拒絕（abort）的表打開時不整張換掉：沒送的修改留在編輯器，不讀也不提示；整包寫入改用 ECU 現值。 */
     @Test fun openingARefusedTableDoesNotReplaceTheEditor() = runBlocking<Unit> {
         val start = listOf(listOf(10L), listOf(20L))
         val t = grid(1, start)
@@ -2166,7 +2166,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close(); coroutineContext.cancelChildren() }
     }
 
-    /** B4：背景同步派到畫面執行緒的期間，使用者把第二格 20 → 21 → 20：改回原值也是使用者的修改，留著 20、不換成 ECU 的 33，之後送出。 */
+    /** 背景同步派到畫面執行緒的期間，使用者把第二格 20 → 21 → 20：改回原值也是使用者的修改，留著 20、不換成 ECU 的 33，之後送出。 */
     @Test fun anEditAndUndoWhileTheSyncWaitsForTheScreenIsKept() = runBlocking<Unit> {
         val t = grid(2, listOf(listOf(10, 20)))
         val ecu = Held2(10, 20)
@@ -2185,7 +2185,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close(); coroutineContext.cancelChildren() }
     }
 
-    /** B4：使用者要的值剛好等於背景同步讀到的值，讀後面的列時 ECU 又改了那格：修改不能在同步時消失，送之前逐列再讀、照樣寫。 */
+    /** 使用者要的值剛好等於背景同步讀到的值，讀後面的列時 ECU 又改了那格：修改不能在同步時消失，送之前逐列再讀、照樣寫。 */
     @Test fun anIntentEqualToTheSyncReadIsStillCheckedBeforeWriting() = runBlocking<Unit> {
         val start = listOf(listOf(10L), listOf(20L))
         val t = grid(1, start)
@@ -2205,7 +2205,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B5：保護中的表只改第 0 列，韌體因為這次寫入把第 1 列改成 44：保護不能只憑第 0 列讀回一致就解除，
+     * 保護中的表只改第 0 列，韌體因為這次寫入把第 1 列改成 44：保護不能只憑第 0 列讀回一致就解除，
      * 整張讀回、編輯器換成 [12, 44]，整包寫入改用 ECU 現值。之後整張讀回跟編輯器一致才解除。
      */
     @Test fun protectionIsReleasedOnlyWhenTheWholeTableMatchesTheEditor() = runBlocking<Unit> {
@@ -2227,7 +2227,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close(); coroutineContext.cancelChildren() }
     }
 
-    /** B6：全讀換進編輯器之後呼叫的人被取消（離開那張表）：換進去的就算數，舊的待送不能在之後寫回。 */
+    /** 全讀換進編輯器之後呼叫的人被取消（離開那張表）：換進去的就算數，舊的待送不能在之後寫回。 */
     @Test fun aReadAllWhoseCallerIsCancelledStillCommits() = runBlocking<Unit> {
         val t = tune(); val def = t.definition(1)!!
         val ecu = Scripted(10)
@@ -2250,7 +2250,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close(); coroutineContext.cancelChildren() }
     }
 
-    /** B7：背景同步讀完、派到畫面執行緒的期間連線換了（另一顆 ECU）：讀到的值不換進編輯器；之後也不再寫。 */
+    /** 背景同步讀完、派到畫面執行緒的期間連線換了（另一顆 ECU）：讀到的值不換進編輯器；之後也不再寫。 */
     @Test fun aConnectionChangeBeforeTheSyncAppliesKeepsTheEditor() = runBlocking<Unit> {
         val t = grid(2, listOf(listOf(10, 20)))
         val ecu = Held2(10, 20)
@@ -2321,7 +2321,7 @@ class LiveTuningSafetyTest {
         } } finally { gate.complete(Unit); live.close(); coroutineContext.cancelChildren() }
     }
 
-    // ---- 第 16 輪（Sol 第 15 輪）----
+    // ---- 其他情境 ----
 
     /** 全寫送到一半時畫面還是交來修改（App 該擋，擋漏了）：排在全寫後面、照一般修改送，不會被全寫讀回一致吃掉。 */
     @Test fun anEditArrivingDuringAWriteAllIsSentAfterIt() = runBlocking {
@@ -2418,7 +2418,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    // ---- 第 17 輪（Sol 第 16 輪）----
+    // ---- 其他情境 ----
 
     /** 清除幀交出、韌體還沒處理（settleMs 內）就被關掉：close 等滿 settleMs 才回來，接著的預讀不會讀到清除前的值。 */
     @Test fun closingRightAfterTheClearWasDeliveredStillWaitsTheSettleTime() = runBlocking {
@@ -2559,7 +2559,7 @@ class LiveTuningSafetyTest {
         ecu.holdWrite!!.complete(Unit)
     }
 
-    // ---- 第 18 輪（Sol 第 17 輪）----
+    // ---- 其他情境 ----
 
     /** 存檔用的 settled：送完、在畫面的執行緒擷取；途中又交來修改就不擷取（回 null），之後再試就拿到含那筆修改的內容。 */
     @Test fun settledRefusesWhileAnEditIsStillQueued() = runBlocking {
@@ -2616,7 +2616,7 @@ class LiveTuningSafetyTest {
         assertTrue(live.states.value[1] is LiveTuning.TableState.Failed)
     }
 
-    // ---- 第 19 輪（Sol 第 18 輪）----
+    // ---- 其他情境 ----
 
     /** 還原後鎖住的表：之後再還原一次、這次確認了整張，就解開（不必另外全讀）。 */
     @Test fun aLaterCommittedRestoreUnlocksATableLockedByAnEarlierOne() = runBlocking {
@@ -2669,7 +2669,7 @@ class LiveTuningSafetyTest {
         ecu.holdRead!!.complete(Unit)
     }
 
-    // ---- 第 20 輪（Sol 第 19 輪）----
+    // ---- 其他情境 ----
 
     /** confirmed：待送的修改先送（不被重讀蓋掉），再整張重讀、最後擷取；擷取的內容是送完、重讀之後的。 */
     @Test fun confirmedSendsPendingEditsBeforeTheReRead() = runBlocking<Unit> {
@@ -2733,7 +2733,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    // ---- 第 21 輪（Sol 第 20 輪）----
+    // ---- 其他情境 ----
 
     /** confirmed 重讀途中畫面又改了那張表：不蓋掉那筆修改，整件回 Busy；修改之後照常送出。 */
     @Test fun confirmedDoesNotOverwriteAnEditMadeDuringItsReRead() = runBlocking<Unit> {
@@ -2789,7 +2789,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    // ---- 第 21 輪（Sol 第 20 輪 B3～B5、SF）----
+    // ---- 其他情境 ----
 
     /** 寫入 ECU 收下但 ACK 遺失、之後又讀不到：confirmed 不拿寫前快取跑 block，回報沒確認（原廠規劃不會算成「跟原廠一樣」）。 */
     @Test fun confirmedReportsATableWhoseWriteWasNotConfirmed() = runBlocking<Unit> {
@@ -2882,7 +2882,7 @@ class LiveTuningSafetyTest {
         assertEquals("10", cell(t.toXml(asFile = setOf(1))))
     }
 
-    // ---- 第 22 輪（Sol 第 21 輪）----
+    // ---- 其他情境 ----
 
     /** 直寫之後的重讀失敗：表維持鎖著（舊畫面不給改），背景自動重讀，讀到換進編輯器才解開。 */
     @Test fun anExternalWriteKeepsTheTableLockedUntilABackgroundReReadSucceeds() = runBlocking<Unit> {
@@ -2974,7 +2974,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    // ---- 第 23 輪（Sol 第 22 輪）----
+    // ---- 其他情境 ----
 
     /** 直寫之後沒重讀成功：鎖著的表不能全寫（不把編輯器的舊值整張寫回）；背景重讀解開之後，全寫送的是 ECU 現值。 */
     @Test fun aFullWriteIsRefusedWhileADirectWriteReReadIsPending() = runBlocking<Unit> {
@@ -3067,7 +3067,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    // ---- 第 26 輪（撤掉位元意圖，改成直寫期間與重讀失敗後鎖表）----
+    // ---- （撤掉位元意圖，改成直寫期間與重讀失敗後鎖表）----
 
     /** #1230 案例：EB 直寫開了 bit 0、重讀失敗——鎖著不給在舊畫面改；背景重讀換成 0x01 之後，使用者開 bit 3 送出 0x09。 */
     @Test fun aBitEditAfterAFailedReReadSeesTheBitTheEcuSet() = runBlocking<Unit> {
@@ -3199,9 +3199,9 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    // ---- 第 27 輪（Sol 第 26 輪）----
+    // ---- 其他情境 ----
 
-    /** B1：直寫後的重讀把 0x09 換進編輯器，這張表之前的復原紀錄作廢——復原不能把 0x08 整格送回去、關掉 EB。 */
+    /** 直寫後的重讀把 0x09 換進編輯器，這張表之前的復原紀錄作廢——復原不能把 0x08 整格送回去、關掉 EB。 */
     @Test fun anUndoAfterADirectWriteCannotSendTheOldCellBack() = runBlocking<Unit> {
         val t = tune(); val def = t.definition(1)!!
         val ecu = OneCell(0)
@@ -3235,7 +3235,7 @@ class LiveTuningSafetyTest {
         assertEquals(4L, t.rows(1)!![0][0])
     }
 
-    /** B1：清除命令後的重讀（ECU 自己改了表）一樣作廢之前的復原紀錄。 */
+    /** 清除命令後的重讀（ECU 自己改了表）一樣作廢之前的復原紀錄。 */
     @Test fun aCommandReReadForgetsTheTablesUndo() = runBlocking<Unit> {
         val t = tune(); val def = t.definition(1)!!
         val ecu = OneCell(10)
@@ -3265,7 +3265,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B3：直寫前送出的修改被 ECU 拒絕：不做直寫、丟例外，狀態留著被拒。 */
+    /** 直寫前送出的修改被 ECU 拒絕：不做直寫、丟例外，狀態留著被拒。 */
     @Test fun aDirectWriteIsNotSentWhenThePendingEditIsRefused() = runBlocking<Unit> {
         val t = tune(); val def = t.definition(1)!!
         val ecu = OneCell(0)
@@ -3283,7 +3283,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B3：直寫前送出的修改 ECU 回了 ACK 卻沒照收（讀回不同）：不做直寫、丟例外，不回報成功。 */
+    /** 直寫前送出的修改 ECU 回了 ACK 卻沒照收（讀回不同）：不做直寫、丟例外，不回報成功。 */
     @Test fun aDirectWriteIsNotSentWhenThePendingEditWasNotTaken() = runBlocking<Unit> {
         val t = tune(); val def = t.definition(1)!!
         val ecu = OneCell(0)
@@ -3300,7 +3300,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B5：寫回備份（換進編輯器）從輪到它鎖到做完：途中畫面不給改，做完才解開。 */
+    /** 寫回備份（換進編輯器）從輪到它鎖到做完：途中畫面不給改，做完才解開。 */
     @Test fun aCommittedRestoreLocksItsTablesUntilItEnds() = runBlocking<Unit> {
         val t = tune(); val def = t.definition(1)!!
         val ecu = OneCell(12)
@@ -3338,7 +3338,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    // ---- 第 28 輪（Sol 第 27 輪；入口盤點後把規則收進共用的地方）----
+    // ---- （入口盤點後把規則收進共用的地方）----
 
     /** 單格開關表（值 0～255）的合成調校檔：互斥測試用。 */
     private fun switches(values: Map<Int, Long>, omit: Set<Int> = emptySet()): Tune {
@@ -3455,7 +3455,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B2：衝突的功能看的是 ECU 現值，不是編輯器或畫面上的狀態。ECU 上的 1059 被別的路開了（編輯器還是 0）：開 AT 照樣先關它。 */
+    /** 衝突的功能看的是 ECU 現值，不是編輯器或畫面上的狀態。ECU 上的 1059 被別的路開了（編輯器還是 0）：開 AT 照樣先關它。 */
     @Test fun theInterlockReadsTheEcuNotTheEditor() = runBlocking<Unit> {
         val v = mapOf(14 to 0L, 1059 to 0L, 60 to 0L, 42 to 0L)
         val t = switches(v); val ecu = Bank(v)
@@ -3506,7 +3506,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B2／B4：衝突表上使用者還沒送的修改（表 42 的 bit 0，等停手中）先照一般寫入送出，再清 bit2／bit4——
+     * 衝突表上使用者還沒送的修改（表 42 的 bit 0，等停手中）先照一般寫入送出，再清 bit2／bit4——
      * bit 0 不會丟，也不會之後整格重送把剛清掉的位元帶回來。
      */
     @Test fun unsentEditsOnAConflictTableAreSentBeforeItIsCleared() = runBlocking<Unit> {
@@ -3619,7 +3619,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B3：直寫（ReX 儀表開 AT）帶 turnsOn：直寫之前先關 ECU 上衝突的功能；關不掉就不做直寫。 */
+    /** 直寫（ReX 儀表開 AT）帶 turnsOn：直寫之前先關 ECU 上衝突的功能；關不掉就不做直寫。 */
     @Test fun aDirectSwitchOnClearsTheConflictsFirst() = runBlocking<Unit> {
         val v = mapOf(14 to 0L, 1059 to 1L, 60 to 0L, 42 to 0L)
         val t = switches(v); val ecu = Bank(v)
@@ -3647,8 +3647,8 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B4：寫回備份（換進編輯器）從呼叫那一刻就鎖住範圍；鎖之前交來、還沒寫進 ECU 的修改——等停手中的——一律作廢、不送，
-     * ECU 與編輯器都回到備份。不分排在通道裡還是已經在待送（第 27 輪只擋了前一種）。還原可以復原找回。
+     * 寫回備份（換進編輯器）從呼叫那一刻就鎖住範圍；鎖之前交來、還沒寫進 ECU 的修改——等停手中的——一律作廢、不送，
+     * ECU 與編輯器都回到備份。不分排在通道裡還是已經在待送。還原可以復原找回。
      */
     @Test fun aCommittedRestoreDiscardsEditsHandedOverBeforeIt() = runBlocking<Unit> {
         val t = tune(); val def = t.definition(1)!!
@@ -3673,7 +3673,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B4：寫回備份從呼叫那一刻就鎖（通道還在忙別的事）：之後畫面交不來修改，排在它前面的寫入也不會再送這張表。 */
+    /** 寫回備份從呼叫那一刻就鎖（通道還在忙別的事）：之後畫面交不來修改，排在它前面的寫入也不會再送這張表。 */
     @Test fun aCommittedRestoreLocksFromTheCall() = runBlocking<Unit> {
         val t = tune(); val def = t.definition(1)!!
         val ecu = OneCell(12)
@@ -3870,10 +3870,10 @@ class LiveTuningSafetyTest {
         assertNull(Interlocks.of(EcuPlatform.SUPER_X_PRO_RZR).newConflict({ mapOf(1500 to 0L, 1059 to 1L)[it] }, { mapOf(1500 to 1L, 1059 to 1L)[it] }))
     }
 
-    // ---- 第 29 輪（Sol 第 28 輪）----
+    // ---- 其他情境 ----
 
     /**
-     * B1：怠速音效的開關照平台。Mini X／Super X 只有表 42 的 bit2／bit4；X2 世代另有獨立的 0／1 表
+     * 怠速音效的開關照平台。Mini X／Super X 只有表 42 的 bit2／bit4；X2 世代另有獨立的 0／1 表
      * （Mini XX／Super XX 1571、1572；SxS 1605、1606——SxS 的 1571、1572 是爆震的表，不能當開關）。
      * 開自動調校／超級自動調校要關它們；打開它們要關自動調校。
      */
@@ -3922,7 +3922,7 @@ class LiveTuningSafetyTest {
         assertNull(mini.newConflict({ mapOf(14 to 0L, 1571 to 1L)[it] }, { mapOf(14 to 1L, 1571 to 1L)[it] }), "Mini X 的 1571 不是開關")
     }
 
-    /** B1：Super XX 上開超級自動調校（1500）、開自動調校（14）：ECU 上開著的獨立怠速音效開關（1571、1572）先關掉、讀回確認，才開。 */
+    /** Super XX 上開超級自動調校（1500）、開自動調校（14）：ECU 上開著的獨立怠速音效開關（1571、1572）先關掉、讀回確認，才開。 */
     @Test fun turningAtOnTurnsTheX2IdleSoundSwitchesOffFirst() = runBlocking<Unit> {
         for (at in listOf(1500, 14)) {
             val v = mapOf(14 to 0L, 1500 to 0L, 1059 to 0L, 60 to 0L, 42 to 0L, 1571 to 1L, 1572 to 1L)
@@ -3945,7 +3945,7 @@ class LiveTuningSafetyTest {
         }
     }
 
-    /** B1：Super XX 上打開獨立的怠速音效開關（回火頁、表格編輯器都一樣）：ECU 上開著的自動調校（14）先關掉。 */
+    /** Super XX 上打開獨立的怠速音效開關（回火頁、表格編輯器都一樣）：ECU 上開著的自動調校（14）先關掉。 */
     @Test fun turningAnX2IdleSoundSwitchOnTurnsAtOffFirst() = runBlocking<Unit> {
         for (id in listOf(1571, 1572)) {
             val v = mapOf(14 to 1L, 1500 to 0L, 1059 to 0L, 60 to 0L, 42 to 0L, 1571 to 0L, 1572 to 0L)
@@ -3969,7 +3969,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B2：巢狀的關衝突不能把還開著的外層表當成已經關了。Mini X：ECU 上怠速音效（表 42 的 bit2）開著、AT（14）關著；
+     * 巢狀的關衝突不能把還開著的外層表當成已經關了。Mini X：ECU 上怠速音效（表 42 的 bit2）開著、AT（14）關著；
      * 表格編輯器把 14 改成 1（等停手），接著全寫表 42＝0x14（多開 bit4）。外層要先關 14——先送它排著的修改（14＝1）——
      * 這時表 42 的 bit2 在 ECU 上還開著：14 不能寫。之前是「表 42 正在處理」就直接略過，14＝1 寫進去，AT 跟怠速音效同時開著。
      */
@@ -3995,7 +3995,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B2：外層正要打開的表在 ECU 上是關著的（一般情形）：巢狀的那一筆照樣送得出去，不會卡在失敗。 */
+    /** 外層正要打開的表在 ECU 上是關著的（一般情形）：巢狀的那一筆照樣送得出去，不會卡在失敗。 */
     @Test fun aNestedInterlockStillWorksWhenTheOuterTableIsOff() = runBlocking<Unit> {
         val v = mapOf(14 to 0L, 1059 to 0L, 60 to 0L, 42 to 0x00L)
         val t = switches(v); val ecu = Bank(v)
@@ -4013,7 +4013,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B3：關衝突以**最後取得的值**為準。1059 寫 0、那一列讀回是 0，緊接著整張重讀前韌體把它改回 1：
+     * 關衝突以**最後取得的值**為準。1059 寫 0、那一列讀回是 0，緊接著整張重讀前韌體把它改回 1：
      * 編輯器換成 1（跟著 ECU），而且 AT 不能開。之前是照寫後那一次讀回放行。
      */
     @Test fun aConflictThatComesBackOnBeforeTheFinalReReadBlocksTheSwitch() = runBlocking<Unit> {
@@ -4032,7 +4032,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B3：寫了 0、那一列讀回是 0，但整張重讀讀不到：確認不了最後的值，不開（那張表鎖著等重讀）。 */
+    /** 寫了 0、那一列讀回是 0，但整張重讀讀不到：確認不了最後的值，不開（那張表鎖著等重讀）。 */
     @Test fun aConflictThatCannotBeReReadAfterItWasTurnedOffBlocksTheSwitch() = runBlocking<Unit> {
         val v = mapOf(14 to 0L, 1059 to 1L, 60 to 0L, 42 to 0L)
         val t = switches(v); val ecu = Bank(v)
@@ -4058,7 +4058,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B4：調校檔沒帶內容的衝突表（定義檔有 1059、調校檔省略了它）不代表 ECU 上沒開著。開 AT 之前照樣讀 ECU：
+     * 調校檔沒帶內容的衝突表（定義檔有 1059、調校檔省略了它）不代表 ECU 上沒開著。開 AT 之前照樣讀 ECU：
      * 開著 → 不開（這裡關不了它，一幀都不寫）；關著 → 可以開；ECU 回這個物件不存在（abort 指名的就是它）→ 可以開；
      * 讀不到、abort 指名別的物件或沒指名物件（別的讀取遲到的回覆）→ 確認不了，不開。直寫（ReX 調校中的儀表鈕）同一段。
      */
@@ -4103,7 +4103,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B4：開始時沒讀到（沒備份、不能寫）的衝突表，現在讀得到而且關著：可以開；開著才擋（見 anUnreadableConflictBlocksTheSwitch）。 */
+    /** 開始時沒讀到（沒備份、不能寫）的衝突表，現在讀得到而且關著：可以開；開著才擋（見 anUnreadableConflictBlocksTheSwitch）。 */
     @Test fun aConflictNotReadAtStartButConfirmedOffNowDoesNotBlock() = runBlocking<Unit> {
         val v = mapOf(14 to 0L, 1059 to 0L, 60 to 0L, 42 to 0L)
         val t = switches(v); val ecu = Bank(v)
@@ -4116,7 +4116,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B5：寫回備份（換進編輯器）從呼叫那一刻就鎖；這時已經進了送出流程、停在第一幀之前那一次讀取的修改，讀取回來之後**不能**再寫進 ECU。
+     * 寫回備份（換進編輯器）從呼叫那一刻就鎖；這時已經進了送出流程、停在第一幀之前那一次讀取的修改，讀取回來之後**不能**再寫進 ECU。
      * 之前是進來時查過鎖就一路送到底：待送的 11 先寫進去，還原才把它改回 10。
      */
     @Test fun anEditAlreadyBeingSentIsNotWrittenOnceACommittedRestoreLocks() = runBlocking<Unit> {
@@ -4147,7 +4147,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B5：已經送出第一幀的表照舊整張做完（不留寫一半的表）：兩列的表，第一列寫出去之後才被鎖，第二列照送，還原排在後面。 */
+    /** 已經送出第一幀的表照舊整張做完（不留寫一半的表）：兩列的表，第一列寫出去之後才被鎖，第二列照送，還原排在後面。 */
     @Test fun aTableWhoseFirstFrameWentOutIsFinishedEvenIfARestoreLocksMeanwhile() = runBlocking<Unit> {
         val t = twoRows(10, 20)
         val ecu = Rows(10, 20)
@@ -4263,7 +4263,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B6：功能頁的互斥開關沒開成（衝突的功能關不掉）：在同一件全寫工作裡只把沒開成的位元換回 ECU 上的值，
+     * 功能頁的互斥開關沒開成（衝突的功能關不掉）：在同一件全寫工作裡只把沒開成的位元換回 ECU 上的值，
      * 同一張表其他還沒送的修改留著、照常送。表 42：bit 0 還在等停手，再開 bit 2；ECU 拒絕關 AT——
      * bit 2 換回 0、bit 0 還在待送，之後送出去的是 0x01。之前是整張全讀，bit 0 一起被蓋掉。
      */
@@ -4290,7 +4290,7 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    /** B6：整格的開關沒開成：換回 ECU 上的值、沒有待送、狀態結清（不留著「開」等下次再送）。不帶 revertBlocked 的（表格編輯器）照舊留著、標成失敗。 */
+    /** 整格的開關沒開成：換回 ECU 上的值、沒有待送、狀態結清（不留著「開」等下次再送）。不帶 revertBlocked 的（表格編輯器）照舊留著、標成失敗。 */
     @Test fun aBlockedWholeCellSwitchIsRevertedOnlyWhenAsked() = runBlocking<Unit> {
         val v = mapOf(14 to 0L, 1059 to 1L, 60 to 0L, 42 to 0L)
         val t = switches(v); val ecu = Bank(v).apply { refuse = setOf(1059) }
@@ -4310,7 +4310,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B6：換回的那一刻畫面剛交來、還排在通道裡的修改（同一格的 bit 1）不會被丟掉：換回只動沒開成的 bit 2，
+     * 換回的那一刻畫面剛交來、還排在通道裡的修改（同一格的 bit 1）不會被丟掉：換回只動沒開成的 bit 2，
      * bit 0、bit 1 都留著待送。
      */
     @Test fun anEditQueuedWhileABlockedSwitchIsRevertedIsKept() = runBlocking<Unit> {
@@ -4344,14 +4344,14 @@ class LiveTuningSafetyTest {
         } } finally { live.close() }
     }
 
-    // ---- 第 30 輪（Sol 第 29 輪）----
+    // ---- 其他情境 ----
 
     /** Super XX 的合成 ECU：14 跟著 1500（1500 開著時 14 讀起來是開、直接寫 14 不生效）；怠速音效的獨立開關 1571、1572。 */
     private fun superXx(at: Long): Pair<Map<Int, Long>, (Bank) -> Unit> =
         mapOf(14 to at, 1500 to at, 1059 to 0L, 60 to 0L, 42 to 0L, 1571 to 0L, 1572 to 0L) to { b -> b.follow = 14 to 1500; b.proAt = 1500; b.idle = listOf(1571, 1572) }
 
     /**
-     * B1：Super XX 的自動調校 14 跟著超級自動調校 1500。超級自動調校開著時打開窄域／寬域閉迴路、怠速音效：先關 1500（控制來源），
+     * Super XX 的自動調校 14 跟著超級自動調校 1500。超級自動調校開著時打開窄域／寬域閉迴路、怠速音效：先關 1500（控制來源），
      * 14 跟著變成關、不用寫，才開要開的那一個。之前規則先關 14：寫了不生效、讀回還開著就停，永遠輪不到關 1500，開不了。
      */
     @Test fun superXxTurnsProAtOffBeforeTheAutoTuneSwitchThatFollowsIt() = runBlocking<Unit> {
@@ -4418,7 +4418,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B2：寫回備份從呼叫那一刻就鎖。這時一筆修改已經過了送前的檢查、交給連線、還在等連線的鎖（還沒有任何幀交出去）——
+     * 寫回備份從呼叫那一刻就鎖。這時一筆修改已經過了送前的檢查、交給連線、還在等連線的鎖（還沒有任何幀交出去）——
      * 輪到它真的要送的那一刻再看一次鎖：不送。之前最後一次檢查在交給連線之前，等鎖的期間上鎖擋不住，11 先寫進去、還原才改回 10。
      */
     @Test fun anEditWaitingForTheLinkIsNotWrittenOnceACommittedRestoreLocks() = runBlocking<Unit> {
@@ -4449,7 +4449,7 @@ class LiveTuningSafetyTest {
         }
     }
 
-    /** B2：「這張表開始了」也在第一幀交付的那一刻才算。第一列已經交出去、第二列還在等連線的鎖時被鎖：照舊整張做完（不留寫一半的表），還原排在後面。 */
+    /** 「這張表開始了」也在第一幀交付的那一刻才算。第一列已經交出去、第二列還在等連線的鎖時被鎖：照舊整張做完（不留寫一半的表），還原排在後面。 */
     @Test fun aTableWhoseFirstFrameWasHandedOverIsFinishedEvenIfLockedWhileTheNextRowWaitsForTheLink() = runBlocking<Unit> {
         val t = twoRows(10, 20)
         val ecu = Rows(10, 20)
@@ -4499,7 +4499,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B3：寫回備份會處理定義檔裡的學習開關——開始時讀不到、不在備份裡的也一樣（先確認關掉）。還原鎖的範圍要跟它寫的範圍同一批：
+     * 寫回備份會處理定義檔裡的學習開關——開始時讀不到、不在備份裡的也一樣（先確認關掉）。還原鎖的範圍要跟它寫的範圍同一批：
      * 開始時沒讀到的自動調校（14），儀表直寫「開 AT」停在送幀前的時候使用者確認了寫回備份——直寫真的要送的那一刻看到鎖，不送。
      * 之前還原的鎖濾掉開始時沒讀到的表、直寫也只看開始時讀到的表：AT 先被打開，還原才把它關掉。
      */
@@ -4525,7 +4525,7 @@ class LiveTuningSafetyTest {
     }
 
     /**
-     * B4：功能頁只按了一個位元（回火頁的怠速音效，表 42 的 bit 2）。同一格的 bit 4 是先前從表格編輯器打開、互斥沒過留著的修改：
+     * 功能頁只按了一個位元（回火頁的怠速音效，表 42 的 bit 2）。同一格的 bit 4 是先前從表格編輯器打開、互斥沒過留著的修改：
      * 這次互斥又沒過，只把這個控制項的 bit 2 換回 ECU 上的值；bit 4 照表格那條路的規則留著，之後衝突解除了照常送出。
      * 之前換回的是整格裡所有沒開成的位元，bit 4 的待送一起被結清。
      */
@@ -4585,7 +4585,7 @@ class LiveTuningSafetyTest {
         }
     }
 
-    // ---- 第 31 輪（Sol 第 30 輪）----
+    // ---- 其他情境 ----
 
     /**
      * 關衝突：寫入收到 ACK，接著那一列的讀回逾時，最後整張重讀到的是關的——算關了，要開的照開（之前讀回一出錯就回報失敗，

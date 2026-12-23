@@ -67,7 +67,7 @@ object Presets {
 
     private val CORE = listOf(26, 34, 51, 29, 33, 144, 45)
 
-    /** XTune 連線時寫的全餐表（2026-09-20 從 loga 檔頭還原，73 母通道＝151 欄）。 */
+    /** XTune 連線時寫的全餐表（73 母通道＝151 欄）。 */
     val XTUNE_151 = Preset(
         "xtune151", "XTune standard", "The 73 channels XTune writes",
         listOf(1598, 1583, 1578, 1573, 1368, 1367, 162, 161, 160, 159, 158, 157, 16, 15, 14, 13, 12, 10, 9, 8, 7, 4, 2,

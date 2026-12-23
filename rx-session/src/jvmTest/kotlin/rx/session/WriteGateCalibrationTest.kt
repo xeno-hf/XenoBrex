@@ -29,7 +29,7 @@ class WriteGateCalibrationTest {
         assertFalse(gate.allows(Frame(CanId.SYS, byteArrayOf(0x88.toByte(), 1, 1, 2, 3))))
         // QB／燒錄的系統命令（金鑰 40、清除 42、位址 44、IO 寫入 34、校正寫入 30、重開 70）一律擋
         for (op in listOf(0x40, 0x42, 0x44, 0x34, 0x30, 0x70)) assertFalse(gate.allows(Frame(CanId.SYS, byteArrayOf(op.toByte()))))
-        // 讀 IO 設定（{3C}、{3E,seq}，10/25 實車唯讀讀回用過）放行；其他長度照擋
+        // 讀 IO 設定（{3C}、{3E,seq}，實車唯讀讀回用過）放行；其他長度照擋
         assertTrue(gate.allows(Frame(CanId.SYS, byteArrayOf(0x3C))))
         assertTrue(gate.allows(Frame(CanId.SYS, byteArrayOf(0x3E, 5))))
         assertFalse(gate.allows(Frame(CanId.SYS, byteArrayOf(0x3C, 0))))

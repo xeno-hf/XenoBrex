@@ -28,7 +28,7 @@ XenoBrex 不附 aRacer 的定義檔和金鑰，第一次開啟會看到這個畫
    - 或用 SAI（Split APKs Installer）之類的工具，從自己手機上已安裝的 XTune 匯出 `.apks`。
    - 只有 `base.apk` 不夠，要完整的 `.xapk`／`.apks`。
 2. 按「從 XTune 安裝檔匯入…」，選剛剛的檔案。
-3. 完成後定義檔和金鑰會自動設定好。XenoBrex 只讀這個檔案，不會執行裡面的程式。
+3. 完成後定義檔和金鑰會自動設定好。XenoBrex 只讀這個檔案，不會執行裡面的程式。匯入時不要同時開第二個 XenoBrex，也不要同時執行 `xbrex`。
 
 一份 XTune 安裝檔就包含所有型號（Mini X、Super X、Mini XX、Super XX…）的定義檔，只要匯入一次。
 

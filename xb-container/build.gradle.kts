@@ -29,6 +29,7 @@ kotlin {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     systemProperty("xb.xtune", System.getenv("XB_XTUNE") ?: "")
+    systemProperty("xb.xtune32", System.getenv("XB_XTUNE32") ?: "")
     systemProperty("xb.definitions", System.getenv("XB_DEFINITIONS") ?: File(System.getProperty("user.home"), ".local/share/xenobrex/definitions").absolutePath)
     testLogging {
         events("passed", "failed", "skipped")

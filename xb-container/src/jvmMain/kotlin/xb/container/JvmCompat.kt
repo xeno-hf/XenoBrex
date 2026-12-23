@@ -38,7 +38,8 @@ val DefinitionPack.dir: File get() = root.toFile()
 
 fun XTunePackage.read(source: File): XTunePackage.Result = read(source.toOkioPath())
 
-fun XTunePackage.installDefinitions(r: XTunePackage.Result, dir: File): Int = installDefinitions(r, dir.toOkioPath())
+fun XTunePackage.installDefinitions(r: XTunePackage.Result, dir: File, storedKeys: () -> TuneContainer? = { null }, beforeSwap: () -> Unit = {}): Int = installDefinitions(r, dir.toOkioPath(), storedKeys = storedKeys, beforeSwap = beforeSwap)
+fun XTunePackage.recoverInterrupted(dir: File, keys: () -> TuneContainer?): Boolean = recoverInterrupted(dir.toOkioPath(), keys = keys)
 
 internal fun XTunePackage.validateArchive(source: File, limits: ArchiveLimits = ArchiveSafety.PACKAGE) = validateArchive(source.toOkioPath(), limits)
 

@@ -188,8 +188,10 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_26.4.app
           xcodebuild -version
 
-      # 測試已經在上面的 test 跑過，這裡只建置。
+      # 測試已經在上面的 test 跑過，這裡只建置。macOS 略過：build 會連 iPad 的 framework 也連結一遍（佔掉大半時間），
+      # 那一份 test 已經驗過，安裝檔用不到；下面的 Package 會自己建置它需要的部分。
       - name: Build
+        if: runner.os != 'macOS'
         run: ./gradlew --console=plain build -x check
 
       # createDistributable：還沒包成安裝檔的程式資料夾，下面的自我檢查和開視窗用它。

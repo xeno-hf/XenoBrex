@@ -81,7 +81,7 @@ class Rpc(val deviceType: Int = 1) {
     fun heartbeat(): Frame = Frame(CanId.HEARTBEAT_APP, byteArrayOf(0x05))
 
     /**
-     * NMT Start Remote Node（全體）`000 {01 00}`。XTune 每次登入後第一句就送（2026-10-15 錄到；
+     * NMT Start Remote Node（全體）`000 {01 00}`。XTune 每次登入後第一句就送。
      */
     fun nmtStart(): Frame = Frame(CanId.NMT, byteArrayOf(0x01, 0x00))
 

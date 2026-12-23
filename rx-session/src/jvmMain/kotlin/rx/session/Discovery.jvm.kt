@@ -41,7 +41,7 @@ suspend fun Discovery.probe(
         val buf = ByteArray(4096)
         val end = System.nanoTime() + listenMs * 1_000_000
         val inp = s.getInputStream()
-        // ECU 未廣播（熄火待機）時橋端不主動送幀（2026-10-16 實車：埠開著但 3 s 0 位元組）。
+        // ECU 未廣播（熄火待機）時橋端不主動送幀（實車：埠開著但 3 s 0 位元組）。
         // 被動聽一半沒收到就送一句 session open（0x681 {00}，連線序第一句、寫入閘門白名單內），ECU 會回 0x6A1 狀態幀。
         val nudgeAt = System.nanoTime() + listenMs * 500_000
         var nudged = false

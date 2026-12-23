@@ -72,6 +72,20 @@ class ShareExportTest {
         } finally { dir.deleteRecursively() }
     }
 
+    /** 原始幀檔裡就算有 QB 的金鑰、種子或韌體內容，兩種分享都要清掉；別的系統幀不動。 */
+    @Test fun sharesNeverContainFlashSecrets() {
+        fun rec(vararg b: Int) = RxRaw.encodeRecord(1, RxRaw.DIR_TX, Frame(0x680, ByteArray(b.size) { b[it].toByte() }), ByteArray(RxRaw.RECORD_LEN)).copyOf()
+        val raw = RxRaw.MAGIC + rec(0x40, 0x11, 0x22, 0x33, 0x44) + rec(0x80, 1, 0x10, 0x55, 0x66, 0x77) + rec(0x46, 2, 0x51, 0x52, 0x53) + rec(0x36, 1, 0x61, 0x62) + rec(0x32, 1, 0x63, 0x64) + rec(0x3E, 7) + rec(0x44, 2, 0x71, 0x72)
+        for (mode in ShareExport.Mode.entries) {
+            val out = ShareExport.rxraw(raw, mode)
+            val data = (RxRaw.MAGIC.size until out.size step RxRaw.RECORD_LEN).map { out.copyOfRange(it + 20, it + 28).toList() }
+            assertTrue(data.take(5).all { d -> d.drop(1).all { it == 0.toByte() } }, "$mode: $data")
+            assertEquals(7.toByte(), data[5][1], "$mode")
+            // 頁的位址／總和：留下是哪一種，內容歸零
+            assertEquals(2.toByte(), data[6][1], "$mode"); assertTrue(data[6].drop(2).all { it == 0.toByte() }, "$mode")
+        }
+    }
+
     @Test fun publicShareRemovesIdentityLocationAndSecrets() {
         val src = Files.createTempDirectory("rex-share-src").toFile()
         val dst = Files.createTempDirectory("rex-share-dst").toFile().also { it.delete() }

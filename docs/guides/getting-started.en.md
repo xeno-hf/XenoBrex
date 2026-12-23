@@ -28,7 +28,7 @@ The easiest way is to import them from the **XTune (Android) installer**:
    - Or export `.apks` from the XTune installed on your own phone with a tool such as SAI (Split APKs Installer).
    - `base.apk` alone is not enough; use the complete `.xapk` / `.apks`.
 2. Click "Import from XTune package…" and choose that file.
-3. The definitions and keys are set up automatically. XenoBrex only reads the file and never runs anything in it.
+3. The definitions and keys are set up automatically. XenoBrex only reads the file and never runs anything in it. Don't open a second XenoBrex or run `xbrex` while importing.
 
 One XTune installer contains the definitions for every model (Mini X, Super X, Mini XX, Super XX…), so you only need to import it once.
 

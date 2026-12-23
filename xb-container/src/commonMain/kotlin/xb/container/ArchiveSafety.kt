@@ -46,9 +46,9 @@ internal class ArchiveBudget(val limits: ArchiveLimits) {
         expanded += n
     }
 
-    /** 讀出整個成員內容，算進額度。 */
-    fun read(zip: ZipArchive, entry: ZipArchive.Entry): ByteArray {
-        val bytes = zip.readBytes(entry, allowance())
+    /** 讀出整個成員內容，算進額度；[max] 是這一個成員自己的上限。 */
+    fun read(zip: ZipArchive, entry: ZipArchive.Entry, max: Long = Long.MAX_VALUE): ByteArray {
+        val bytes = zip.readBytes(entry, minOf(max, allowance()))
         spend(bytes.size.toLong())
         return bytes
     }

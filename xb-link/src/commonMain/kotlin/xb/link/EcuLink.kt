@@ -365,8 +365,18 @@ class EcuLink(
      * 改調校密碼（XTune 設定頁「調校密碼」的同一個指令，見 [Rpc.changePassword]）。
      * 只在已登入、沒有整包寫入進行中時送；不重送。回 null＝ECU 回成功，否則原因。
      * 呼叫端送出前要讓使用者確認：忘了新密碼只能整顆 QB 燒錄回預設。
+     * 這一幀確定交給傳輸之前就結束的失敗（連線已經斷了、寫入前出錯、被整包寫入取代）回「not sent: …」：ECU 一定沒改。
+     * 交付之後的例外照樣往外丟，呼叫端要當成結果不明。
      */
-    suspend fun changePassword(old: Int, new: Int): String? = withRpc {
+    suspend fun changePassword(old: Int, new: Int): String? {
+        var delivered = false
+        return try { changePasswordNow(old, new) { delivered = true } } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException || delivered) throw e
+            "not sent: ${e.message ?: e::class.simpleName}".also { log("Tuning password change: $it") }
+        }
+    }
+
+    private suspend fun changePasswordNow(old: Int, new: Int, onDelivering: () -> Unit): String? = withRpc {
         // 先記下連線世代，再看登入狀態：之後換了 ECU 或重登（世代變了）就不送。先看登入再記世代的話，
         // 中間插進來的換 ECU 會讓舊的登入結果綁到新的世代上
         val gen = generation
@@ -381,7 +391,7 @@ class EcuLink(
         val f = try { rpc.changePassword(old, new) } catch (e: IllegalArgumentException) { return@withRpc "the password must be 6 digits" }
         drain()
         // 從這一幀確定要寫進 socket 的那一刻（交付點）到拿到明確的回覆之前都算不確定；在那之前結束的（不准、連線換了、被取消）都是確定沒送
-        try { send(f, admit = true, sameConnection = gen, onDelivering = { passwordUncertain = true }) }
+        try { send(f, admit = true, sameConnection = gen, onDelivering = { passwordUncertain = true; onDelivering() }) }
         catch (e: WriteNotAdmittedException) { return@withRpc e.message ?: "not admitted" }
         val status = await(timing.replyTimeoutMs) { Rpc.keyReplyStatus(it) != null }?.let(Rpc::keyReplyStatus)
         // 等回覆的期間世代變了（另一個 node 的心跳、重登）：這個回覆沒有帶 node，不能算是送出去那顆 ECU 的——
@@ -451,7 +461,7 @@ class EcuLink(
     }
 
     /**
-     * QB 整顆燒錄（實驗功能，[QuickBurn]）：依序送 [groups]，每組等 0x6A0 回覆、符合預期才往下（規則同 11/17 實車 writer）。
+     * QB 整顆燒錄（實驗功能，[QuickBurn]）：依序送 [groups]，每組等 0x6A0 回覆、符合預期才往下。
      * 沒回覆或被拒就停下並丟 [QuickBurn.QbException]；已送出的不會復原（ECU 可能停在 bootloader，要再燒一次）。
      * 期間其他讀寫都停（跟整包寫入同一把鎖）。不需要登入：ECU 停在 bootloader 時也要能燒。
      * [boundary]＝第一幀的最後條件，在送幀鎖裡、准入通過之後、交給傳輸之前叫（回非 null＝一幀都不送，丟 [WriteNotAdmittedException]）；
@@ -459,8 +469,7 @@ class EcuLink(
      * **每一幀都綁定開始時的連線世代**（[send] 的 sameConnection，送幀鎖裡與交付點各看一次）：燒錄用的系統通道幀不帶 node、回覆也只認指令碼與段號，
      * 這條連線上換了一顆 ECU（心跳的 node 變了）之後，再送出去的資料、再收到的回覆都認不出是哪一顆的——所以世代一變就停，剩下的幀不送、
      * 之後才到的回覆不算數，丟 [QuickBurn.QbException]。第一幀之前就變了＝一幀都沒送（[WriteNotAdmittedException]）。
-     * 依據：app 執行時每秒一個 0x722 心跳；送出 bootloader 金鑰之後整段韌體燒錄
-     * （400 多秒）沒有任何 ECU 心跳；重開（0x70）之後第一個心跳仍是 0x722。正常的燒錄過程不會看到別的 node，不會被這項檢查中斷。
+     * ECU 在 bootloader 裡不送心跳，重開之後用的還是同一個 node：正常的燒錄過程不會看到別的 node，不會被這項檢查中斷。
      * 停在一半的 ECU 留在 bootloader，要再整顆燒一次（同沒回覆、被拒時）。
      */
     suspend fun quickBurn(groups: List<QuickBurn.Group>, paceMs: Long = 4, progress: (Int, Int) -> Unit = { _, _ -> },

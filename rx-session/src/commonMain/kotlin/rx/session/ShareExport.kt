@@ -29,11 +29,19 @@ object ShareExport {
     private val LOCATION_COLUMN = Regex("(?i)latitude|longitude|altitude|^(gps_)?(lat|lon|lng|alt)$")
     private val IDENTITY_OBJECTS = setOf(0x1008, 0x1018)
 
-    /** 登入幀 `{0x88, 0x00, pw BE24}`：密碼歸零。所有 listener（錄製、同步）收到的都是這個版本。 */
-    fun redactSecrets(f: Frame): Frame =
-        if (f.canId == CanId.SYS && f.dlc >= 5 && f.u8(0) == 0x88)
-            Frame(f.canId, f.data.copyOf().also { for (i in 2 until it.size) it[i] = 0 }, f.flags)
-        else f
+    /**
+     * App 送出的系統幀（0x680，第一個 byte 是 [op]）從第幾個 byte 起要歸零；沒有要遮的回 null。
+     * 登入與改密碼 `{0x88, …}` 的密碼、QB 的 bootloader 金鑰 `{0x40, …}`、種子 `{0x80, …}`、
+     * 韌體／IO／校正內容 `{0x46, …}`、`{0x36, …}`、`{0x32, …}`，與韌體每頁的位址、總和 `{0x44, 1 或 2, …}`。
+     */
+    private fun secretFrom(op: Int): Int? = when (op) { 0x88 -> 2; 0x44 -> 2; 0x40, 0x80, 0x46, 0x36, 0x32 -> 1; else -> null }
+
+    /** 送出的幀裡的密碼與 QB 金鑰、韌體內容歸零（[secretFrom]）。所有 listener（錄製、同步）收到的都是這個版本。 */
+    fun redactSecrets(f: Frame): Frame {
+        val from = if (f.canId == CanId.SYS && f.dlc > 0) secretFrom(f.u8(0)) else null
+        if (from == null || f.dlc <= from) return f
+        return Frame(f.canId, f.data.copyOf().also { for (i in from until it.size) it[i] = 0 }, f.flags)
+    }
 
     /** 逐塊處理，記憶體用量與錄製長度無關（2 小時以上的錄製整檔讀入會撐爆手機的堆積）。 */
     fun copySession(src: Path, dst: Path, mode: Mode) {
@@ -138,7 +146,7 @@ object ShareExport {
             fun zero(from: Int) { for (i in from until dlc) out[d + i] = 0 }
             val op = out[d].toInt() and 0xFF
             when {
-                dir == RxRaw.DIR_TX && canId == CanId.SYS && op == 0x88 -> zero(2)
+                dir == RxRaw.DIR_TX && canId == CanId.SYS && secretFrom(op) != null -> zero(secretFrom(op)!!)
                 mode == Mode.DIAGNOSTIC -> Unit
                 dir == RxRaw.DIR_RX && canId == 0x6A2 && op in setOf(0xD2, 0xD3, 0xD4, 0xC2, 0xB2, 0xB3) -> zero(1)
                 dir == RxRaw.DIR_TX && canId in 0x601..0x67F && dlc >= 4 -> {

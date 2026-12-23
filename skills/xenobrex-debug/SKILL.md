@@ -32,6 +32,7 @@ It lists the version, Java, the settings folder, the definitions folder (which C
 | Definitions folder missing, or no ControlFile_xx | Tunes for that platform cannot be opened | In the desktop app, choose the definitions folder or import it from an XTune package |
 | ScaleData missing | No tune can be opened | Same as above |
 | Keys missing | Encrypted files (most .amx) cannot be opened | `xbrex import <the user's XTune package>` (same as the desktop app's import: keys, plus definitions when no folder of their own is set), or `xbrex keys -` (two lines on stdin) / `xbrex keys --file <key file>`; `xbrex keys <key1> <key2>` also works but may enter shell history |
+| Import fails with "… is not the 64-bit ARM build …" | XenoBrex 0.2.0 and older only read 64-bit XTune packages; XTune 3.8.4 as downloaded from some sites is 32-bit | Update to XenoBrex 0.2.1 or newer, which reads both |
 
 On Linux (the `.AppImage` is for x86-64 only), an `.AppImage` that will not start usually means FUSE cannot be mounted there: run it with `--appimage-extract-and-run`. With only the AppImage, run the command-line tool as `./XenoBrex-<version>-linux-x64.AppImage xbrex <command>` (for example `… xbrex doctor`). Windows and macOS installers are unsigned, so the first launch has to be allowed by hand.
 

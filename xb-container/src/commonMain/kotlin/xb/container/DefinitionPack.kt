@@ -6,6 +6,7 @@ import xb.tune.Platform
 import xb.tune.ScaleData
 import xb.tune.TuneFile
 import okio.FileSystem
+import okio.IOException
 import okio.Path
 import okio.SYSTEM
 
@@ -19,14 +20,23 @@ import okio.SYSTEM
 class DefinitionPack(val root: Path, private val container: () -> TuneContainer?, private val fs: FileSystem = FileSystem.SYSTEM) {
     constructor(root: Path, container: TuneContainer?) : this(root, { container })
 
+    companion object {
+        /** 一個定義檔最大多少；匯入安裝檔時用同一個上限（收得下的一定讀得到）。目前最大的約 13 MB。 */
+        const val MAX_FILE = 32L shl 20
+
+        /** 檔案對應的定義檔名稱：不看副檔名，也不看 `__` 之前的前綴。 */
+        internal fun nameOf(f: Path): String = f.baseName.substringAfterLast("__")
+    }
+
+    /** 名稱 → 檔案。點開頭的（系統檔、匯入紀錄）與 .bak 不算。 */
     private val files: Map<String, Path> by lazy {
         val out = HashMap<String, Path>()
         val all = (fs.listOrNull(root) ?: emptyList()).flatMap { f ->
             if (fs.followedMetadata(f)?.isDirectory == true) fs.listOrNull(f) ?: emptyList() else listOf(f)
         }
         // 同名時優先用已解開的，其次是加密的
-        for (f in all.filter { fs.followedMetadata(it)?.isRegularFile == true }.sortedBy { if (it.extension.lowercase() == "dat") 1 else 0 }) {
-            out.getOrPut(f.baseName.substringAfterLast("__")) { f }
+        for (f in all.filter { fs.followedMetadata(it)?.isRegularFile == true && !it.name.startsWith(".") && it.extension.lowercase() != "bak" }.sortedBy { if (it.extension.lowercase() == "dat") 1 else 0 }) {
+            out.getOrPut(nameOf(f)) { f }
         }
         out
     }
@@ -36,10 +46,13 @@ class DefinitionPack(val root: Path, private val container: () -> TuneContainer?
 
     fun has(name: String): Boolean = name in files
 
+    /** 讀得到幾個定義檔（同名的只算會用到的那一個）。 */
+    val count: Int get() = files.size
+
     /** 讀一個檔案的文字內容；加密的會先解開。找不到回 null。 */
     fun text(name: String): String? {
         val f = files[name] ?: return null
-        val bytes = fs.readBounded(f, 16L shl 20)
+        val bytes = fs.readBounded(f, MAX_FILE)
         val plain = if (!TuneContainer.looksEncrypted(bytes)) bytes else {
             val c = container() ?: throw KeysRequiredException()
             try { c.decrypt(bytes) } catch (e: Exception) { throw TuneOpenException("Cannot decrypt definitions ${f.name}; the keys may be wrong") }
@@ -50,9 +63,23 @@ class DefinitionPack(val root: Path, private val container: () -> TuneContainer?
     /** 需要的檔案齊不齊：至少一個平台的定義檔，加上刻度表。只看檔名，不解密。 */
     val complete: Boolean get() = platforms.isNotEmpty() && has("ScaleData")
 
-    /** 資料夾裡一個加密的檔案（挑最小的），拿來試金鑰對不對。沒有加密的檔案回 null。 */
+    /** 資料夾裡一個加密的檔案（挑最小的），拿來試金鑰對不對。沒有加密的檔案回 null；讀不到或太大的檔案跳過。 */
     fun encryptedSample(): ByteArray? =
-        files.values.sortedBy { fs.followedMetadata(it)?.size ?: Long.MAX_VALUE }.asSequence().map { fs.readBounded(it, 16L shl 20) }.firstOrNull { TuneContainer.looksEncrypted(it) }
+        files.values.sortedBy { fs.followedMetadata(it)?.size ?: Long.MAX_VALUE }.asSequence()
+            .mapNotNull { f -> try { fs.readBounded(f, MAX_FILE) } catch (e: IOException) { null } }.firstOrNull { TuneContainer.looksEncrypted(it) }
+
+    /**
+     * 目前的金鑰打不打得開這個資料夾（拿一個加密的檔案試；沒有加密的檔案、或還沒有金鑰就當可以）。
+     * [every]＝每個定義檔都要讀得到、打得開（名稱不是定義檔的不看）：上次匯入沒收完的時候用，比較慢。
+     */
+    fun fits(every: Boolean = false): Boolean {
+        val c = container() ?: return true
+        if (!every) return encryptedSample()?.let(c::opens) ?: true
+        return files.values.filter { f -> runCatching { XTunePackage.isDefinitionName(nameOf(f)) }.getOrDefault(false) }.all { f ->
+            val bytes = try { fs.readBounded(f, MAX_FILE) } catch (e: IOException) { return@all false }
+            !TuneContainer.looksEncrypted(bytes) || c.opens(bytes)
+        }
+    }
 
     val scales: ScaleData? by lazy { text("ScaleData")?.let(ScaleData::parse) }
 

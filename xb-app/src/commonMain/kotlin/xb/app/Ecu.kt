@@ -86,6 +86,13 @@ fun abortText(code: Long?): String = when (code) {
     else -> Sdo.abortText(code)
 }
 
+/**
+ * 還原原廠前告訴使用者的張數：編輯器內容 [now] 跟原廠檔 [stock] 不同、而且連線時 ECU 讀得到（在 [snapshot] 裡）的表。
+ * 照表號看讀值，不只看定義：定義檔裡沒有的表（例如原廠檔帶的附掛表）[xb.tune.TuneCompare] 篩不掉，這些不屬於這次寫入的內容。
+ */
+internal fun stockDiffering(now: Tune, stock: Tune, snapshot: Snapshot): Int =
+    xb.tune.TuneCompare.compare(now, stock) { !it.isEeprom }.count { snapshot.rows(it.absId) != null }
+
 /** 已存到磁碟並讀回比對的備份，綁定這次連線。 */
 class EcuBackup(val file: Path, bytes: ByteArray, val generation: Long) {
     private val content = bytes.copyOf()
@@ -231,7 +238,7 @@ class EcuController(
 
     /**
      * 改 ECU 調校密碼（[EcuLink.changePassword]）：用這次登入的密碼當舊密碼。ECU 回成功才存進設定，之後連線用新的。
-     * 回 null＝成功，否則原因；以「no reply」開頭＝已送出但沒收到回覆，ECU 可能已經改了。
+     * 回 null＝成功，否則原因；以「no reply」開頭＝已送出但沒收到回覆，ECU 可能已經改了（只有這種才記下候選密碼 [unconfirmedPassword]）。
      */
     suspend fun changePassword(new: Int): String? {
         val link = loggedInLink ?: return "not connected"
@@ -911,7 +918,7 @@ class EcuController(
                 // 跟編輯器目前的內容比：即時調校中編輯器跟著 ECU，連線後的修改（含還沒送出、ECU 不收的）也算進去
                 val now = state.tune ?: error("no tune")
                 // 只算 ECU 有讀到的表（直接連線產生的檔案裡，沒讀到的表還是版型的值，不算）
-                val differing = xb.tune.TuneCompare.compare(now, stock.opened.tune) { !it.isEeprom && p.snapshot.rows(it.absId) != null }.size
+                val differing = stockDiffering(now, stock.opened.tune, p.snapshot)
                 // 下載期間斷線、重連或換了 ECU：這份結果不屬於現在這顆，不發布。身分從 ECU 重讀（連線時的快取可能已經舊了）
                 if (!offerValid(link, gen) || state.ecu !== p || EcuSync.identity(link).label() != id.label() || !offerValid(link, gen)) {
                     state.ecuLog("Stock tune dropped: the connection or the ECU changed while preparing"); return@prepare

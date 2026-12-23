@@ -59,6 +59,7 @@ class Sha256Test {
         try {
             val r = kotlinx.io.files.Path(root.path)
             val a = Recorder.newSessionDir(r, "ECU", 1_794_640_000_000L)
+            assertEquals("${a.name}_2", Recorder.newSessionDir(r, "ECU", 1_794_640_000_000L) { it == a.name }.name, "用過的名稱不再用")
             kotlinx.io.files.SystemFileSystem.createDirectories(a)
             val b = Recorder.newSessionDir(r, "ECU", 1_794_640_000_000L)
             kotlinx.io.files.SystemFileSystem.createDirectories(b)

@@ -2,7 +2,16 @@ package xb.app
 
 import okio.Path.Companion.toOkioPath
 
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.runComposeUiTest
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -125,6 +134,18 @@ class EcuWriteSafetyTest {
             }
         }
         override suspend fun send(bytes: ByteArray) { parser.feed(bytes) }
+        /** 改密碼那一幀：交付之前就失敗（一個位元組都沒送）／交付之後停在這裡，放開後這條管線不回覆。 */
+        var passwordNotDelivered = false
+        var holdPassword: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        override suspend fun send(bytes: ByteArray, onDelivering: () -> Unit) {
+            var f: Frame? = null
+            FrameParser { f = it }.feed(bytes)
+            val password = f?.let { it.canId == CanId.SYS && it.dlc == 8 && it.u8(0) == 0x88 && it.u8(1) == 1 } == true
+            if (password && passwordNotDelivered) throw rx.protocol.IOException("synthetic: socket closed")
+            onDelivering()
+            holdPassword?.takeIf { password }?.let { it.await(); return }
+            send(bytes)
+        }
         override suspend fun receive(): ByteArray? = input.receiveCatching().getOrNull()
         override fun close() { input.close() }
     }
@@ -315,11 +336,11 @@ class EcuWriteSafetyTest {
         }
     }
 
-    // ---- 第 28 輪：即時調校之外把編輯器換成 ECU 值的入口（[xb.tune.Tune.adoptRows]）與整包寫入的互斥檢查 ----
+    // ---- 即時調校之外把編輯器換成 ECU 值的入口（[xb.tune.Tune.adoptRows]）與整包寫入的互斥檢查 ----
 
     /**
      * 即時調校中，進功能專頁之後才完成的背景重讀會替頁外的表新增一筆復原紀錄（ECU 上的值換進編輯器，可以復原）。那不是這一頁的修改：
-     * 功能專頁上按復原不能把那張表換回重讀前的值、排進 ECU 寫入（Sol 第 34 輪 B1：用筆數當界線時，這一筆排在界線之上）。
+     * 功能專頁上按復原不能把那張表換回重讀前的值、排進 ECU 寫入（用筆數當界線時，這一筆排在界線之上）。
      */
     @Test fun aBackgroundRereadAfterOpeningAFeaturePageIsNotUndoneFromThePage() = runBlocking {
         Fixture(extra = mapOf(28 to 90L)).use { f ->
@@ -463,7 +484,7 @@ class EcuWriteSafetyTest {
 
     /**
      * 還原原廠成功之後，還原的表之前的復原紀錄作廢（同還原備份）。之前原廠值是用不作廢紀錄的方式換進編輯器的：即時調校的風扇頁上改兩次 #28、
-     * 還原原廠，解凍後在頁上按復原，會把兩次修改之間的舊值套回去、送進 ECU（Sol 第 35 輪 B1）。
+     * 還原原廠，解凍後在頁上按復原，會把兩次修改之間的舊值套回去、送進 ECU。
      * 順便驗：換了頁之後，上一頁的宿主不能再發起讀寫（online 是 false）。
      */
     @Test fun restoringStockForgetsUndoOfTheRestoredTables() = runBlocking {
@@ -600,6 +621,114 @@ class EcuWriteSafetyTest {
         }
     }
 
+    /** 選檔視窗換成固定的回答（同 Linux 的備用選檔視窗：不問要不要取代）。 */
+    private class SaveTo(private val dest: File) : FilePicker {
+        override fun openTune(startDir: String?): File? = null
+        override fun saveTune(startDir: String?, suggestedName: String): File = dest
+        override fun chooseFolder(startDir: String?): File? = null
+        override fun openPackage(startDir: String?): File? = null
+    }
+
+    /** 另存選到別的既有檔案：畫面上真的先問；取消就一個位元組都不動，按「取代」才寫進去。存成新檔不問。 */
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun saveAsWritesOverAnotherFileOnlyAfterTheDialogIsConfirmed() {
+        Fixture().use { f ->
+            val other = File(f.dir, "someone-elses.xml").apply { writeText("another tune") }
+            runComposeUiTest {
+                setContent { App(f.state, SaveTo(other)) }
+                onNodeWithTag("saveAs").performClick()
+                onNodeWithTag("replaceYes").assertExists()
+                assertEquals("another tune", other.readText(), "還沒確認就寫了")
+                onNodeWithText(tr("common.cancel")).performClick()
+                onNodeWithTag("replaceYes").assertDoesNotExist()
+                assertEquals("another tune", other.readText(), "取消之後不能動到它")
+                assertEquals(f.file.name, f.state.session!!.path.name)
+                onNodeWithTag("saveAs").performClick()
+                onNodeWithTag("replaceYes").performClick()
+                waitForIdle()
+                assertTrue("<AMC_File>" in other.readText(), "確認之後寫進去：${f.state.error}")
+                assertEquals(other.name, f.state.session!!.path.name)
+            }
+        }
+        Fixture().use { f ->
+            val fresh = File(f.dir, "brand-new.xml")
+            runComposeUiTest {
+                setContent { App(f.state, SaveTo(fresh)) }
+                onNodeWithTag("saveAs").performClick()
+                onNodeWithTag("replaceYes").assertDoesNotExist()
+                assertTrue(fresh.exists(), f.state.error)
+            }
+        }
+    }
+
+    /**
+     * 改密碼的對話框：送出後等回覆時欄位與按鈕都鎖著；六位數字照原樣送、照原樣告訴使用者（開頭的 0 不能掉）。
+     * 沒等到回覆時記下的候選密碼也是同一組六位。
+     */
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun thePasswordDialogLocksItsFieldsAndKeepsLeadingZeros() {
+        Fixture().use { f ->
+            val wire = Wire(f.tableValues)
+            val scope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+            val link = EcuLink(wire, scope, EcuLink.Timing(0, 0, 60_000, 300, 300, 300))
+            try {
+                runBlocking { assertEquals("ok", link.connect(888888)) }
+                f.state.ecu = EcuPhase.ReadOnly(link, "synthetic")
+                val hold = kotlinx.coroutines.CompletableDeferred<Unit>(); wire.holdPassword = hold
+                runComposeUiTest {
+                    setContent { PasswordDialog(f.state) {} }
+                    onNodeWithTag("pwNew").performTextReplacement("012345")
+                    onNodeWithTag("pwRepeat").performTextReplacement("012345")
+                    onNodeWithTag("pwChange").performClick()
+                    waitForIdle()
+                    for (tag in listOf("pwNew", "pwRepeat", "pwChange")) onNodeWithTag(tag).assertIsNotEnabled()
+                    onNodeWithTag("pwResult").assertDoesNotExist()
+                    hold.complete(Unit)
+                    waitUntil(timeoutMillis = 10_000) { f.state.ecuControl.unconfirmedPassword != null }
+                    waitForIdle()
+                    onNodeWithTag("pwResult").assertTextContains("012345", substring = true)
+                    assertEquals("012345", f.state.ecuControl.unconfirmedPassword)
+                }
+            } finally { runBlocking { link.close() }; f.state.ecu = null; scope.cancel() }
+        }
+    }
+
+    /** 改密碼那一幀交付之前連線就壞了：確定沒送，不留「ECU 可能已經改成這一組」的候選密碼；設定裡存的也不動。 */
+    @Test fun aPasswordChangeThatWasNeverDeliveredLeavesNoCandidate() = runBlocking {
+        Fixture().use { f ->
+            val wire = Wire(f.tableValues); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                assertIs<EcuPhase.Live>(f.state.ecu)
+                val stored = f.state.settings.ecuPassword
+                wire.passwordNotDelivered = true
+                val r = ctrl.changePassword(123456)
+                assertTrue(r != null && r.startsWith("not sent"), "$r")
+                assertEquals(null, ctrl.unconfirmedPassword)
+                assertEquals(stored, f.state.settings.ecuPassword)
+                wire.passwordNotDelivered = false
+                assertEquals(null, ctrl.changePassword(12345), "同一條連線上照樣可以再改")
+                assertEquals("012345", f.state.settings.ecuPassword)
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
+    /** 還原原廠的確認框：張數只算連線時 ECU 讀得到的表。原廠檔裡沒有定義的表（例如附掛的）、讀不到的表都不算。 */
+    @Test fun theStockTuneCountIgnoresTablesTheEcuDidNotReport() = runBlocking {
+        Fixture().use { f ->
+            val wire = Wire(f.tableValues); val ctrl = controller(f, wire)
+            try {
+                ctrl.connect(this, "synthetic", 0, 888888); awaitReady(f.state)
+                val p = assertIs<EcuPhase.Live>(f.state.ecu)
+                // 1＝真的不同；3500 在原廠檔裡，但定義檔沒有它、ECU 也沒回報過
+                val stock = stockOf(f, mapOf(1 to 33L, 3500 to 5L))
+                assertEquals(null, f.state.tune!!.definition(3500))
+                assertEquals(1, stockDiffering(f.state.tune!!, stock, p.snapshot))
+                assertEquals(0, stockDiffering(f.state.tune!!, stockOf(f, mapOf(3500 to 5L)), p.snapshot))
+            } finally { close(ctrl, this, f.state) }
+        }
+    }
+
     /** 直接連線但做不出新檔（這裡是版型檔讀不到）：沒有檔案可以看，收線並顯示原因，不停在沒有檔案的唯讀畫面。 */
     @Test fun connectingWithoutAFileAndWithoutATemplateFails() = runBlocking {
         Fixture(open = false).use { f ->
@@ -633,7 +762,7 @@ class EcuWriteSafetyTest {
     }
 
     /**
-     * 初讀的期間這條連線上換了一顆 ECU：那份讀值不知道是哪一顆的，不能存成備份、不能拿來開始調校——直接收線（Sol 第 37 輪 should-fix：
+     * 初讀的期間這條連線上換了一顆 ECU：那份讀值不知道是哪一顆的，不能存成備份、不能拿來開始調校——直接收線（
      * 之前要到授權那一步才擋，備份已經先落盤）。這裡換在整份讀回一開始讀身分的那一筆上：讀身分的個別失敗會被吞掉，
      * 後面每一張表都在新的那一顆上讀成功、整份讀得完——只有世代分得出來。
      */
@@ -656,7 +785,7 @@ class EcuWriteSafetyTest {
 
     /**
      * 整包寫入的最後一塊收下之後換了一顆 ECU（內容剛好跟要寫的一樣、照樣回答）：寫完的整份讀回不是剛寫的那一顆的，不能拿來驗證——
-     * 還原原廠不把原廠值換進編輯器、不作廢復原紀錄，進復原提示（Sol 第 37 輪 should-fix：之前讀回一致就先換進編輯器，到重建即時調校才發現授權沒了）。
+     * 還原原廠不把原廠值換進編輯器、不作廢復原紀錄，進復原提示（之前讀回一致就先換進編輯器，到重建即時調校才發現授權沒了）。
      */
     @Test fun anEcuSwapAfterTheLastBlockOfAWholeImageWriteIsNotVerified() = runBlocking {
         Fixture().use { f ->
@@ -681,7 +810,7 @@ class EcuWriteSafetyTest {
 
     /**
      * 即時調校把 ECU 上的值換進編輯器（全讀、背景同步）時，對那張表打到一半的字作廢：那是對換掉之前的內容打的，留著的話按 Enter 會把它蓋回去、
-     * 送進 ECU（Sol 第 37 輪 should-fix）。對別張表打的不受影響。回到檔案內容、復原也一樣。
+     * 送進 ECU。對別張表打的不受影響。回到檔案內容、復原也一樣。
      */
     @Test fun aValueLoadedFromTheEcuDropsAHalfTypedNumberForThatTable() = runBlocking {
         Fixture(extra = mapOf(28 to 90L)).use { f ->
@@ -714,7 +843,7 @@ class EcuWriteSafetyTest {
 
     /**
      * 連線之前在格子裡打到一半的字不留到連線之後：連線期間編輯器凍結，之後可能改用 ECU 的值——那時再提交，是把對舊內容打的數字套到新內容上
-     * （Sol 第 36 輪 should-fix：凍結會重建功能專頁，解凍後舊草稿重現）。
+     * （凍結會重建功能專頁，解凍後舊草稿重現）。
      */
     @Test fun connectingDropsAHalfTypedNumber() = runBlocking {
         Fixture().use { f ->
@@ -736,7 +865,7 @@ class EcuWriteSafetyTest {
 
     /**
      * 連線沒斷、但 ECU 換了一顆（心跳的 node 變了）：登入與校正授權已經收回，這條連線不能再寫——畫面不能停在即時調校
-     * （之前只等斷線，會一直停在 Live；Sol 第 35 輪 should-fix）。
+     * （之前只等斷線，會一直停在 Live）。
      */
     @Test fun anEcuSwapOnTheSameConnectionEndsLiveTuning() = runBlocking {
         Fixture().use { f ->

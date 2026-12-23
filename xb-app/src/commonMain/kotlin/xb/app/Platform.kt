@@ -103,7 +103,8 @@ interface Picker {
     fun saveTune(startDir: String?, suggestedName: String, done: (Path) -> Unit)
     /**
      * [saveTune] 選到的位置只能建立新檔（除非就是目前的檔案）：iPad 沒有「要不要取代」的系統確認，
-     * 存檔最後一步用不覆寫的原子操作。桌面的存檔對話框會自己問要不要取代，可以覆寫。
+     * 存檔最後一步用不覆寫的原子操作。桌面可以取代既有檔案，但選檔視窗不一定問過（Linux 的備用選檔視窗不問），
+     * 所以由 App 在存檔前自己確認（[AppState.replacesAnotherFile]）。
      */
     val saveAsCreatesNew: Boolean get() = false
     /** 選資料夾；[canChooseFolders] 是 false 的平台不會呼叫。 */

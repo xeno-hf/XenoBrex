@@ -141,7 +141,7 @@ class Session(
         val rearmIntervalMs: Long = 8000,
         val reconnectMs: Long = 3000,
         val superviseTickMs: Long = 250,
-        /** 登入後送 NMT Start（XTune 同序）。10-16 凌晨排查時曾關閉對照（非 ACK 失敗根因）。 */
+        /** 登入後送 NMT Start（XTune 同序）。 */
         val sendNmtStart: Boolean = true,
         /** 調校寫入每一步等 ECU 回應的時間（同 XB 的 EcuLink）。 */
         val calWriteTimeoutMs: Long = 1500,
@@ -175,6 +175,10 @@ class Session(
     /** 判別到的平台（未知 node 為 null）。 */
     val platform: StateFlow<EcuPlatform?> = _platform
     @Volatile private var platformSeen = false
+    /** 這條 TCP 上換了一顆 ECU（[dropSwappedEcu]）：這條連線已經作廢，之後收到的幀都不看，等連線迴圈重連。 */
+    @Volatile private var ecuSwapped = false
+    /** 這條 TCP 上已經照 [node] 開始握手（之後可能登入了）。 */
+    @Volatile private var handshakeStarted = false
 
     private fun adoptNode(n: Int) {
         if (n == node) { platformSeen = true; return }
@@ -186,6 +190,34 @@ class Session(
         platformSeen = true
         event("ECU platform: ${_platform.value?.label ?: "node $n"} (node 0x${n.hex(2)})")
     }
+
+    /**
+     * 同一條 TCP 上，已經認得的 ECU 換成了另一顆（[p] 的 node 跟現在的不同；WiFi 模組沒斷線、後面的 ECU 換了）：這條連線立刻作廢。
+     * 代號、調校授權、登入、[transport] 在同一把鎖裡一起收掉——之後任何綁定舊連線的操作（改密碼、QB、調校寫入）在送之前、
+     * 交付的前一刻都會看到連線換了，一幀都不送；沒綁定的也沒有連線可以送。登入走的系統通道不帶 node，不能靠 ECU 拒收。
+     * 新的那一顆不在這條 TCP 上接著用：關線讓連線迴圈重連，重新認平台、重新登入。
+     *
+     * 在收資料的協程裡呼叫：只拿 [calLock]（從不在拿著它的時候等別的鎖），關線在鎖外做（傳輸自己的鎖與它的交付前回呼會拿 [calLock]）。
+     */
+    private fun dropSwappedEcu(p: EcuPlatform) {
+        ecuSwapped = true
+        val t = kotlinx.atomicfu.locks.synchronized(calLock) {
+            transport.also {
+                generation++
+                transport = null
+                _loggedIn.value = false
+                revokeLocked("a different ECU answered")
+            }
+        }
+        // 重連時聽不到心跳會照 [node] 握手：記成剛才回話的這一顆
+        val refused = gate.refusals
+        node = p.node; rpc = Rpc(p.node); gate = WriteGate(p.node, refused)
+        _platform.value = p
+        // 正在等舊那一顆回覆的（QB、改密碼、讀寫）不用等到逾時；已經收到的回覆還讀得到
+        replies.close()
+        event("A different ECU answered on this connection: ${p.label} (node 0x${p.node.hex(2)}); reconnecting")
+        t?.close()
+    }
     val stats = Stats()
     private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
     val state: StateFlow<SessionState> = _state
@@ -193,6 +225,8 @@ class Session(
     /** 這次連線是否登入成功（0x6A0 `89 00`）。斷線、重新武裝時歸 false。儀表鈕除 MAP 外都依此決定能不能送。 */
     private val _loggedIn = MutableStateFlow(false)
     val loggedIn: StateFlow<Boolean> = _loggedIn
+    /** 登入狀態的文字（診斷頁）。[Stats.lastLogin] 是上一次登入的結果，之後登入可能已經失效，那時不能還寫成 ok。 */
+    val loginStatus: String get() = loginStatus(_loggedIn.value, stats.lastLogin)
 
     /** 儀表鈕在 ECU 上的開關（物件字典讀回值）。沒讀到的不在表裡；換一條 TCP 連線就清空重讀。 */
     private val _dashSwitch = MutableStateFlow<Map<DashFn, Boolean>>(emptyMap())
@@ -206,7 +240,7 @@ class Session(
     private var job: Job? = null
     private val sendLock = Mutex()
     @Volatile private var transport: Transport? = null
-    private var replies = Channel<Frame>(Channel.UNLIMITED)
+    @Volatile private var replies = Channel<Frame>(Channel.UNLIMITED)
     @Volatile private var lastAnyRx = 0L
     @Volatile private var lastFragment = 0L
     @Volatile private var lastRound = 0L
@@ -286,6 +320,7 @@ class Session(
         kotlinx.atomicfu.locks.synchronized(calLock) { transport = t }
         replies = Channel(Channel.UNLIMITED)
         val now0 = nowMs()
+        ecuSwapped = false; handshakeStarted = false
         lastAnyRx = now0; lastFragment = 0; lastRound = 0; badLengthStreak = 0; streaming = false
 
         var reassembler = BroadcastReassembler(table.payloadLength) { r -> onRound(r) }
@@ -304,7 +339,7 @@ class Session(
         }
 
         var lastArm = nowMs()
-        // 2026-10-16 實車：ISS 停車時 ECU RPC 全無回應（登入、寫入 0 幀），要等橋端 reset TCP 才恢復（多等約 40 s）。
+        // 實車：ISS 停車時 ECU RPC 全無回應（登入、寫入 0 幀），要等橋端 reset TCP 才恢復（多等約 40 s）。
         // 連續 2 次登入無回應就主動斷線重連。
         var silentLogins = 0
         suspend fun armChecked(withTable: Boolean): Boolean {
@@ -320,6 +355,7 @@ class Session(
             // 平台判別：ECU 開機／常態心跳 0x700|node。最多等 1.5 s，沒聽到就沿用 deviceType（MX 舊行為）。
             if (!platformSeen) withTimeoutOrNull(1500) { while (!platformSeen) delay(50) }
             if (!platformSeen) event("No ECU heartbeat yet; assuming node 0x${node.hex(2)}")
+            handshakeStarted = true
             tableFor?.invoke(_platform.value)?.let { next ->
                 if (kotlinx.atomicfu.locks.synchronized(tableLock) { (next.entries != table.entries).also { if (it) table = next } }) {
                     reassembler = BroadcastReassembler(next.payloadLength) { r -> onRound(r) }
@@ -329,6 +365,8 @@ class Session(
             armChecked(withTable = true)
             while (true) {
                 delay(timing.superviseTickMs)
+                // 換了一顆 ECU：QB 進行中也一樣停（剩下的幀綁定舊連線，不會再送）
+                if (ecuSwapped) throw IOException("a different ECU answered")
                 if (holding) { lastAnyRx = maxOf(lastAnyRx, nowMs() - timing.linkDeadMs / 2); lastArm = nowMs(); lastFragment = nowMs(); continue }
                 // 串流中換頻道表（功能專頁要的即時變數）：取走請求並生效在同一把鎖裡；換解碼、通知、重寫頻道表在鎖外
                 val changed = kotlinx.atomicfu.locks.synchronized(tableLock) {
@@ -371,15 +409,17 @@ class Session(
     // ---------------- 收 ----------------
 
     private fun onRx(f: Frame, reassembler: BroadcastReassembler) {
+        // 這條連線已經作廢（換了一顆 ECU）：剩下的幀是別顆 ECU 的，不記、不解、不當成回覆
+        if (ecuSwapped) return
         val t = nanoTime()
         lastAnyRx = t / 1_000_000
         stats.rxFrames++
+        val beat = EcuPlatform.ofHeartbeat(f.canId)
+        // 每條連線的第一個心跳認平台；之後同 node 的就是一般心跳，不同 node 的是換了一顆 ECU。已經照別的 node 開始握手（可能登入了）
+        // 才第一次聽到心跳的也一樣：那次登入與確認不是對這一顆的。要在通知 listener（錄製寫檔可能卡住）之前就作廢
+        if (beat != null && beat.node != node && (platformSeen || handshakeStarted)) { dropSwappedEcu(beat); return }
         listeners.forEach { it.onFrame(t, RxRaw.DIR_RX, f) }
-        EcuPlatform.ofHeartbeat(f.canId)?.let { p ->
-            // 只在武裝前採用（避免串流中途換 node）；之後同 node 的心跳就是一般心跳
-            if (!platformSeen) adoptNode(p.node)
-            if (p.node == node) return
-        }
+        if (beat != null) { if (!platformSeen) adoptNode(beat.node); return }
         when (f.canId) {
             CanId.broadcast(node) -> { lastFragment = lastAnyRx; reassembler.canId = f.canId; reassembler.feed(f, t) }
             CanId.HEARTBEAT_APP -> Unit
@@ -414,7 +454,7 @@ class Session(
 
     /**
      * 所有送出的唯一出口：先過寫入閘門。
-     * 心跳和 arm 在不同協程送，要串行化：不然 TCP 寫入可能交錯，離線重播 的 FrameParser 也會被兩條執行緒同時餵而炸掉。
+     * 心跳和 arm 在不同協程送，要串行化：不然 TCP 寫入可能交錯，離線重播的 FrameParser 也會被兩條執行緒同時餵而炸掉。
      */
     private suspend fun send(f: Frame, onDelivering: (() -> Unit)? = null) = sendLock.withLock {
         gate.check(f)
@@ -451,8 +491,10 @@ class Session(
             send(up.start())
             while (true) {
                 val f = awaitReply(timeoutMs) { it.canId == CanId.rpcReply(node) }
-                    ?: return@run Result.failure<Pair<ByteArray, String>>(IOException("timeout ($timeoutMs ms without reply)")).also {
-                        if (block) runCatching { send(Sdo.abortFrame(rpc.rpcId, index, sub, 0x05040000L)) }
+                    ?: return@run Result.failure<Pair<ByteArray, String>>(IOException(if (ecuSwapped) "the ECU connection changed" else "timeout ($timeoutMs ms without reply)")).also {
+                        // 送 abort 時被取消要照樣往外丟：吞掉的話，已經取消的呼叫端會收到一般的逾時結果、繼續往下做
+                        if (block) try { send(Sdo.abortFrame(rpc.rpcId, index, sub, 0x05040000L)) }
+                            catch (e: CancellationException) { throw e } catch (_: Exception) { }
                     }
                 when (val st = up.onReply(f)) {
                     is SdoUpload.Step.Send -> st.frames.forEach { send(it) }
@@ -473,7 +515,7 @@ class Session(
         }
 
     /**
-     * 儀表運行期控制寫入（W0'，2026-10-20）。只放 MAP 與 eBoost 兩項，經 [WriteGate] 二次把關。
+     * 儀表運行期控制寫入。只放 MAP 與 eBoost 兩項，經 [WriteGate] 二次把關。
      * 回傳 ACK/Abort/逾時；abort 原文如實顯示（06010003 需登入、06010004 需 license），不繞過。
      */
     sealed interface WriteResult {
@@ -703,14 +745,18 @@ class Session(
 
     private val calLock = kotlinx.atomicfu.locks.SynchronizedObject()
 
-    /** 連線換了（連上、斷線、換平台）：代號加一，同時收回調校授權（兩件事一起做，[enableCalibration] 不會插在中間）。 */
-    private fun newGeneration(why: String?, clearTransport: Boolean = false) {
+    /**
+     * 連線換了（連上、斷線、換平台）：代號加一，同時收回調校授權（兩件事一起做，[enableCalibration] 不會插在中間）。
+     * 回新的代號；給了 [from] 而這時候已經不是那條連線了，回 null（代號照樣加一）。
+     */
+    private fun newGeneration(why: String?, clearTransport: Boolean = false, from: CalOp? = null): Long? =
         kotlinx.atomicfu.locks.synchronized(calLock) {
+            val same = from == null || generation == from.generation && transport === from.transport
             generation++
             if (clearTransport) transport = null
             if (why != null) revokeLocked(why)
+            generation.takeIf { same }
         }
-    }
 
     /** 一筆調校操作開始時綁定的連線：之後每一幀只送到這條連線，代號變了就不送。 */
     private class CalOp(val generation: Long, val transport: Transport, val authorization: Long = -1L)
@@ -767,13 +813,27 @@ class Session(
         }
     }
 
+    /**
+     * 在同一條連線上做完 [block]（整份讀回這類要讀很多筆的）：開始時要已登入，做完時連線代號要跟開始時一樣，否則丟例外（[changed] 是原因）。
+     * 途中斷線重連、換了 ECU 的話，前後讀到的不是同一顆的，結果不能用。
+     */
+    suspend fun <T> onOneConnection(changed: String, expectGeneration: Long = generation, block: suspend () -> T): T {
+        val gen = expectGeneration
+        if (generation != gen) throw IOException(changed)
+        if (!_loggedIn.value) throw IOException(changed)
+        val r = block()
+        if (generation != gen) throw IOException(changed)
+        return r
+    }
+
     private fun sameConnection(op: CalOp): Boolean = kotlinx.atomicfu.locks.synchronized(calLock) { generation == op.generation && transport === op.transport }
 
     /**
      * QB、改密碼的送出口：只送到 [op] 綁定的那條連線（同 [sendCal]，但不看調校授權）、過的是開始時那個閘門 [g]。
      * 連線換了（斷線重連、換平台）就不送，丟 [IOException]——檢查兩次：過閘門前，和傳輸確定要寫進 socket 的前一刻（[onDelivering] 在那之後才叫）。
+     * [secret]＝true（QB 的燒錄幀：進 bootloader 的金鑰、種子、韌體內容）：不通知任何 listener——診斷頁的近期幀、錄製、同步都看不到。
      */
-    private suspend fun sendBound(f: Frame, op: CalOp, g: WriteGate, onDelivering: () -> Unit = {}) = sendLock.withLock {
+    private suspend fun sendBound(f: Frame, op: CalOp, g: WriteGate, secret: Boolean = false, onDelivering: () -> Unit = {}) = sendLock.withLock {
         // 拿著 calLock 呼叫
         fun same() { if (generation != op.generation || transport !== op.transport) throw IOException("the ECU connection changed") }
         kotlinx.atomicfu.locks.synchronized(calLock) { same(); g.check(f) }
@@ -782,6 +842,7 @@ class Session(
             onDelivering()
         }
         stats.txFrames++
+        if (secret) return@withLock
         val ts = nanoTime()
         val logged = ShareExport.redactSecrets(f) // 錄製／同步不保存密碼
         listeners.forEach { it.onFrame(ts, RxRaw.DIR_TX, logged) }
@@ -899,7 +960,7 @@ class Session(
         sendCal(f, op)
         if (reply == null) return@withLock emptyList()
         val out = ArrayList<ByteArray>()
-        withTimeoutOrNull(timeoutMs) { while (out.size < count) replies.receive().let { if (it.canId == reply && match(it.data)) out += it.data } }
+        withTimeoutOrNull(timeoutMs) { while (out.size < count) (replies.receiveCatching().getOrNull() ?: break).let { if (it.canId == reply && match(it.data)) out += it.data } }
         if (out.size < count) throw IOException("0x${canId.hex(3)}: ${out.size}/$count replies in $timeoutMs ms")
         out
     }
@@ -929,11 +990,13 @@ class Session(
      * 忘了新密碼只能整顆 QB 燒錄回預設 888888。呼叫端送出前要讓使用者確認這兩點。
      */
     suspend fun changePassword(old: Int, new: Int, expectGeneration: Long? = null): PasswordChange = rpcLock.withLock {
-        val op = when (val b = bindNow(expectGeneration)) { is CalOp -> b; else -> return@withLock PasswordChange.NotChanged(b as String) }
         // 這條 TCP 上一次改密碼沒等到回覆（[PasswordChange.Unknown]）：那個回覆可能晚到，回覆裡只有狀態、分不出是哪一次的——
-        // 再送一次的話，晚到的「成功」會被當成這一次的。那條連線已經被關掉、正在重連；重連好（新的 TCP、重新登入）才能再改
-        if (passwordUncertainOn === op.transport)
+        // 再送一次的話，晚到的「成功」會被當成這一次的。那條連線已經被關掉、正在重連；重連好（新的 TCP、重新登入）才能再改。
+        // 比登入狀態先看：那條連線在 [PasswordChange.Unknown] 之後已經不算登入，原因要講這一個
+        val now = kotlinx.atomicfu.locks.synchronized(calLock) { transport }
+        if (now != null && passwordUncertainOn === now)
             return@withLock PasswordChange.NotChanged("an earlier login or password change on this connection got no reply; disconnect and connect again first")
+        val op = when (val b = bindNow(expectGeneration)) { is CalOp -> b; else -> return@withLock PasswordChange.NotChanged(b as String) }
         val f = try { rpc.changePassword(old, new) } catch (e: IllegalArgumentException) { return@withLock PasswordChange.NotChanged("the password must be 6 digits") }
         val g = gate
         // 交給傳輸了（確定要寫進 socket）：在那之前結束的都是確定沒送
@@ -963,6 +1026,9 @@ class Session(
             // 不確定的回覆之後，這條 TCP 不再用：關掉它、讓連線迴圈重連。遲到的回覆只會到這條舊的 TCP，
             // 不會被重新武裝的登入、或下一次改密碼當成自己的回覆（三者的回覆長得一樣）。重連後用舊密碼登入，登不進去使用者就知道已經改了
             passwordUncertainOn = op.transport
+            // 關線之後到連線迴圈發現、開始重連之前也不算登入：這段時間發起的操作直接被擋下，不會送到已經關掉的連線
+            // （登入成功只在 [rpcLock] 裡設，這裡拿著它：不會清到新連線的登入）
+            _loggedIn.value = false
             runCatching { op.transport.close() }
         }
         event("Tuning password change: " + when (result) {
@@ -1029,6 +1095,9 @@ class Session(
     /** ECU 回報的長度與總和（IO：`{3C}`；校正：`{38,C,長度}`）。 */
     class DataHeader(val size: Int, val checksum: Int)
 
+    /** [quickBurn] 做完了：ECU 回報的 [io] 與 [cal]；[generation]＝燒錄那條連線現在的代號（已經不是那條連線就是 -1，跟哪一條都不符）。 */
+    class QbDone(val io: DataHeader, val cal: DataHeader, val generation: Long)
+
     /** QB 進行中：監看迴圈不重新武裝、不判斷斷線（ECU 在 bootloader 裡不廣播），心跳照送（同 XB）。 */
     @Volatile private var holding = false
 
@@ -1049,7 +1118,7 @@ class Session(
      */
     suspend fun quickBurn(groups: List<SysGroup>, cCode: Int, calLength: Int, paceMs: Long = 4, expectGeneration: Long? = null,
                           beforeFirstFrame: () -> Unit = {},
-                          progress: (Int, Int) -> Unit = { _, _ -> }): Pair<DataHeader, DataHeader> = rpcLock.withLock {
+                          progress: (Int, Int) -> Unit = { _, _ -> }): QbDone = rpcLock.withLock {
         require(groups.isNotEmpty() && groups.all { it.frames.isNotEmpty() }) { "empty QB plan" }
         val op = when (val b = bindNow(expectGeneration)) { is CalOp -> b; else -> throw QbNotStarted(b as String) }
         revokeCalibration("QB")
@@ -1058,17 +1127,18 @@ class Session(
         holding = true
         // 第一幀交給傳輸了：在那之前結束的都是一幀都沒送
         var started = false
+        var after: Long? = null
         // 寫入卡住（對端不收、送出緩衝滿了）由傳輸層的寫入期限處理（JVM 的 TcpTransport、iOS 的 SO_SNDTIMEO）：超過期限就關線，
         // 卡住的那一幀丟例外，燒錄以失敗結束——燒錄中監看迴圈不判斷斷線（[holding]），不能靠它
-        try {
+        val (io, cal) = try {
             event("QB start: ${groups.size} groups, ${groups.sumOf { it.frames.size }} frames")
             for ((i, grp) in groups.withIndex()) {
                 val at = "${grp.label} (group ${i + 1}/${groups.size})"
                 drainReplies()
                 for (d in grp.frames) {
                     try {
-                        if (started) sendBound(Frame(CanId.SYS, d), op, g)
-                        else sendBound(Frame(CanId.SYS, d), op, g) { beforeFirstFrame(); started = true }
+                        if (started) sendBound(Frame(CanId.SYS, d), op, g, secret = true)
+                        else sendBound(Frame(CanId.SYS, d), op, g, secret = true) { beforeFirstFrame(); started = true }
                     } catch (e: CancellationException) { throw e
                     } catch (e: Exception) { throw IOException("QB stopped at $at: ${e.message ?: e::class.simpleName}") }
                     if (paceMs > 0) delay(paceMs)
@@ -1099,9 +1169,10 @@ class Session(
             // 一幀都沒送就不動連線狀態
             if (started) {
                 _loggedIn.value = false
-                newGeneration("QB")
+                after = newGeneration("QB", from = op)
             }
         }
+        QbDone(io, cal, after ?: -1L)
     }
 
     private suspend fun header(request: ByteArray, reply: Int, op: CalOp, g: WriteGate): DataHeader {
@@ -1116,11 +1187,11 @@ class Session(
 
     private fun drainReplies(): List<Frame> = buildList { while (true) add(replies.tryReceive().getOrNull() ?: break) }
 
-    /** 等第一個符合條件的回應幀；逾時回 null。 */
+    /** 等第一個符合條件的回應幀；逾時、或這條連線作廢了（[dropSwappedEcu]）回 null。 */
     private suspend fun awaitReply(timeoutMs: Long, match: (Frame) -> Boolean): Frame? =
         withTimeoutOrNull(timeoutMs) {
             var hit: Frame? = null
-            while (hit == null) replies.receive().let { if (match(it)) hit = it }
+            while (hit == null) (replies.receiveCatching().getOrNull() ?: break).let { if (match(it)) hit = it }
             hit
         }
 
@@ -1167,11 +1238,12 @@ class Session(
                 0 -> "ok"
                 else -> "rejected (status $status)"
             }
-            _loggedIn.value = stats.lastLogin == "ok"
+            // 等回覆的期間換了一顆 ECU：晚到的成功是舊那一顆的，不算登入
+            kotlinx.atomicfu.locks.synchronized(calLock) { _loggedIn.value = stats.lastLogin == "ok" && transport != null }
             event("Login: ${stats.lastLogin}")
             // ECU 連登入都不回時寫表只會 78×3 次逾時（實車多卡約 70 s），直接判失敗交給重連邏輯。
             // 廣播要是早就在跑（重連後、握手途中已收到一輪），onRound 不會再設狀態，這裡不收尾就會卡在 Arming
-            //（2026-11-14 23:33 實車：畫面顯示「連線中」，資料照跑）。
+            //（實車：畫面顯示「連線中」，資料照跑）。
             if (reply == null) {
                 // 這條 TCP 上有一筆登入沒等到回覆：它的回覆可能晚到，而登入與改密碼的回覆長得一樣。
                 // 之後在這條 TCP 上不改密碼（[changePassword]）——晚到的登入成功會被當成改密碼成功。重新連線（新的 TCP）之後才行
@@ -1212,4 +1284,11 @@ class Session(
         }
         return got
     }
+}
+
+internal fun loginStatus(loggedIn: Boolean, last: String?): String = when {
+    loggedIn -> "ok"
+    last == null -> "-"
+    last == "ok" -> "not logged in (last login: ok)"
+    else -> last
 }

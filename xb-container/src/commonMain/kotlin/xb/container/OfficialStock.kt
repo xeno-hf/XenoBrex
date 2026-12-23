@@ -216,8 +216,8 @@ object OfficialStock {
 
     /**
      * 跟 ECU 同平台、同 V、同 C、同 Table_ID 的官方原廠檔（還原原廠調校用）。
-     * 先找官方清單裡完全一樣的條目（md5 核對）；清單裡沒有，就照 STX「從 ECU 建檔」的路徑依 C 碼下載
-     * （`Get_AMS_DataBasePath_By_CodeC`＋`get_AMS_NameFormat`），這時沒有官方雜湊可核對，只檢查平台、版本與 Table_ID。
+     * 先找官方清單裡完全一樣的條目（md5 核對）；清單裡沒有，就照 STX「從 ECU 建檔」的路徑依 C 碼下載，
+     * 這時沒有官方雜湊可核對，只檢查平台、版本與 Table_ID。
      * 對不上的版本不給（要整顆 QB 才能換）。
      */
     fun forEcu(mapType: String, vCode: Int, cCode: Int, tableId: String, pack: DefinitionPack, container: TuneContainer?): Stock {
@@ -237,13 +237,13 @@ object OfficialStock {
         return Stock(opened, path, name, checksumVerified = false, fromCache = fromCache)
     }
 
-    /** STX 依 C 碼放的原廠檔檔名（`AppString.get_AMS_NameFormat`）：Mini X／Super X 多一個 `_last`。 */
+    /** STX 依 C 碼放的原廠檔檔名：Mini X／Super X 多一個 `_last`。 */
     internal fun stxName(source: Source, tableId: String, vCode: Int, cCode: Int): String {
         val last = if (source == Source.MX || source == Source.SX) "_last" else ""
         return "${source.prefix}_${tableId}_v${vCode}c$cCode$last." + source.mapType.lowercase()
     }
 
-    /** 沒有 md5 時的檢查：開得了，平台、V、C、Table_ID（檔頭與表 1001／1016）都對。 */
+    /** 沒有 md5 時的檢查：開得了，檔頭的平台、V、C、Table_ID 都對；檔案裡有表 1016（C 碼）的話也要一致。 */
     internal fun validateHeader(file: Path, source: Source, vCode: Int, cCode: Int, tableId: String, pack: DefinitionPack, container: TuneContainer): OpenedTune {
         val opened = try { TuneIo.open(file, pack, container) }
             catch (e: Exception) { throw NoBaselineException("Cannot open the official stock tune ${file.name}: ${e.message}") }

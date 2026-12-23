@@ -12,7 +12,7 @@ import rx.protocol.RxRaw
 import rx.protocol.Sdo
 
 /**
- * `.xbl`：XB／ReX 共用的騎乘紀錄（2026-11-16 使用者定）。錄製時照舊寫資料夾，使用者要打包才打包。
+ * `.xbl`：XB／ReX 共用的騎乘紀錄。錄製時照舊寫資料夾，使用者要打包才打包。
  *
  * ```
  * mimetype       application/vnd.xenobrex.ride+zip（第一個成員、不壓縮）

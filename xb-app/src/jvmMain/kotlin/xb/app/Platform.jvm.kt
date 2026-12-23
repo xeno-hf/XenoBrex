@@ -120,7 +120,7 @@ fun AppState(
     definitionsDir: File = File(settings.definitionsDir),
     keyFile: File = KeyStore.defaultFile(),
     /** 從 XTune 安裝檔匯入的定義檔放在這裡。 */
-    importDir: File = Settings.defaultDefinitionsDir(),
+    importDir: File = XbPaths.importedDefinitionsDir(),
 ): AppState = AppState(
     settings, definitionsDir.toOkioPath(), FileKeyVault(keyFile),
     AppDirs(

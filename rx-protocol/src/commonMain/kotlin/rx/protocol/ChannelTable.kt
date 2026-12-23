@@ -5,7 +5,7 @@ package rx.protocol
  *
  * 每格 u32 = `((cellSize << 3) & 0xFF) | ((absid + 16384) << 16)`，slot 從 1 起；
  * slot 0 = 通道數（u8）。寫入序列：monitorStop → 各格 → 數量 → monitorStart。
- * 證據：XTune ；實車 73/73 ACK、流長 106B 分毫不差（2026-09-20）。
+ * 證據：XTune ；實車 73/73 ACK、流長 106B 分毫不差。
  *
  * 只能放「值通道」（母通道）；位元子通道由母通道 raw 展開，見 rx-defs。
  */
@@ -57,7 +57,7 @@ class ChannelTable(val entries: List<Entry>) {
     }
 
     /**
-     * 預估整輪刷新率。實測出廠 19 片表約 16Hz/片、≈306 幀/s（2026-09-19）；
+     * 預估整輪刷新率。實測出廠 19 片表約 16Hz/片、≈306 幀/s；
      * 若 ECU 是固定幀率輪播，則刷新率 ≈ framesPerSecond / 片數。
      */
     fun estimatedRoundHz(framesPerSecond: Double = 306.0): Double = framesPerSecond / fragmentsPerRound

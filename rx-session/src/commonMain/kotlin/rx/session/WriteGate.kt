@@ -115,7 +115,8 @@ class WriteGate(private val deviceType: Int, initialRefusals: Long = 0, calibrat
 
     fun check(f: Frame) {
         val why = reason(f)
-        if (why != null) { refusals++; throw Refused("Write gate refused ${f}: $why") }
+        // 這個訊息會進事件紀錄與畫面：密碼、QB 金鑰與韌體內容先遮掉
+        if (why != null) { refusals++; throw Refused("Write gate refused ${ShareExport.redactSecrets(f)}: $why") }
         if (passwordChangeAllows(f)) passwordChange = null
         else if (sequenceAllows(f)) sequence?.removeFirst()
         track(f)
@@ -226,7 +227,7 @@ class WriteGate(private val deviceType: Int, initialRefusals: Long = 0, calibrat
                 // 讀 IO 設定（XTune ReadbackIOConfig）：{3C} 問長度與總和、{3E,seq} 讀一區塊，都是讀
                 f.dlc == 1 && u(0) == 0x3C -> null
                 f.dlc == 2 && u(0) == 0x3E -> null
-                // 問校正的長度與總和（{38,C BE16,長度 BE16}，批次讀回的開頭，10/25 實車唯讀讀回用過）：QB 後核對用
+                // 問校正的長度與總和（{38,C BE16,長度 BE16}，批次讀回的開頭，實車唯讀讀回用過）：QB 後核對用
                 f.dlc == 5 && u(0) == 0x38 -> null
                 else -> "0x680 only allows 9A, login and IO/calibration header reads (firmware/password commands blocked)"
             }

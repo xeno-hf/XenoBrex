@@ -58,15 +58,27 @@ internal fun importXTune(args: List<String>) {
     val src = File(args.getOrNull(0) ?: fail("Usage: xbrex import <XTune package (.xapk/.apks/.apk) or a folder holding it>"))
     if (!src.exists()) fail("Not found: ${src.path}")
     val r = try { xb.container.XTunePackage.read(src) } catch (e: xb.container.XTuneImportException) { fail(e.message ?: "Import failed") }
-    try { KeyStore.save(r.keys) } catch (e: Exception) { fail("Cannot save the keys: ${e.message}") }
-    println("Keys read from the XTune package and saved to ${KeyStore.defaultFile().path}")
+    val previous = KeyStore.load()
+    var saved = false
+    fun saveKeys() {
+        try { KeyStore.save(r.keys) } catch (e: Exception) { throw java.io.IOException("Cannot save the keys: ${e.message}", e) }
+        saved = true
+    }
+    val savedNote = "Keys read from the XTune package and saved to ${KeyStore.defaultFile().path}"
     val current = XbPaths.definitionsDir()
-    val importDir = XbPaths.defaultDefinitionsDir()
+    val importDir = XbPaths.importedDefinitionsDir()
     if (usableDefinitions(current) && current.absoluteFile != importDir.absoluteFile) {
+        try { saveKeys() } catch (e: java.io.IOException) { fail(e.message ?: "Cannot save the keys") }
+        println(savedNote)
         println("Definitions not written: you use your own definitions folder (${current.path}); it was left as is.")
         return
     }
-    val n = try { xb.container.XTunePackage.installDefinitions(r, importDir) } catch (e: Exception) { fail("Cannot write definitions to ${importDir.path}: ${e.message}") }
+    val n = try { xb.container.XTunePackage.installDefinitions(r, importDir, { previous?.container }, ::saveKeys) } catch (e: Exception) {
+        // 定義檔換不成：金鑰也換回來
+        val back = !saved || runCatching { if (previous != null) KeyStore.save(previous) }.isSuccess
+        fail("Cannot write definitions to ${importDir.path}: ${e.message}" + if (back) "" else "; the old keys could not be put back either, so import the package again")
+    }
+    println(savedNote)
     if (!usableDefinitions(importDir)) fail("The package's definitions are incomplete (need ControlFile_... and ScaleData) in ${importDir.path}")
     if (System.getenv("XB_DEFINITIONS") == null) {
         val p = Properties()
@@ -76,7 +88,7 @@ internal fun importXTune(args: List<String>) {
         f.parentFile?.mkdirs()
         f.outputStream().use { p.store(it, "XenoBrex") }
     }
-    println("Wrote $n definition files to ${importDir.path}" + if (System.getenv("XB_DEFINITIONS") == null) " and set it as the definitions folder" else "")
+    println("Wrote $n definition files to ${importDir.path}" + if (System.getenv("XB_DEFINITIONS") == null) " and set it as the definitions folder" else "; XB_DEFINITIONS still points to ${current.path}")
 }
 
 internal fun log(lines: Int) {
@@ -92,7 +104,7 @@ internal fun skill(args: List<String>) {
         ?: fail("This xbrex build does not include SKILL.md")
     val i = args.indexOf("--install")
     if (i < 0) { print(text); return }
-    val dir = File(args.getOrNull(i + 1) ?: fail("--install needs a folder, e.g. ~/.claude/skills"), "xenobrex-debug")
+    val dir = File(args.getOrNull(i + 1) ?: fail("--install needs a folder, e.g. your assistant's skills folder"), "xenobrex-debug")
     dir.mkdirs()
     File(dir, "SKILL.md").writeText(text)
     println("Saved to ${File(dir, "SKILL.md").path}")
