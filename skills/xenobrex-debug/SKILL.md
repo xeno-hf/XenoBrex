@@ -175,6 +175,8 @@ An `.xbl` is a ride log packed by ReX (it can be opened as a ZIP). It holds the 
 xbrex ride info <ride.xbl> [--lookup]         vehicle, times, writes (--lookup: vehicle name from the official list)
 xbrex ride writes <ride.xbl>                  each write with the ECU's answer (ack / abort / no reply)
 xbrex ride export <ride.xbl> --loga [out]     the loga for XTune
+xbrex ride afr <log> [--by tps|map] [--low n] [--high n] [--tune <tune>]
+                                              average measured AFR in each cell (.loga or .xbl; needs a wideband O2 sensor)
 ```
 
 A project or ride log that fails its checksum is damaged; do not try to repair it by hand, ask for the original.

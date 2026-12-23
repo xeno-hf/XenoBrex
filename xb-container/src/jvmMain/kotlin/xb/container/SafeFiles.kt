@@ -168,9 +168,24 @@ object SafeFiles {
             Files.newOutputStream(tmp, WRITE, TRUNCATE_EXISTING, NOFOLLOW_LINKS).use(write)
             validate(tmp)
             if (secret && Files.isSymbolicLink(target)) throw IOException("Refusing a symbolic-link secret file")
-            if (noReplace) publishNew(tmp, target) else Files.move(tmp, target, ATOMIC_MOVE, REPLACE_EXISTING)
+            if (noReplace) publishNew(tmp, target) else retrySharing { Files.move(tmp, target, ATOMIC_MOVE, REPLACE_EXISTING) }
         } finally { Files.deleteIfExists(tmp) }
     }
+
+    /**
+     * Windows 上別的程式（或同一個程式的另一條執行緒）剛好開著這個檔案，換檔與開檔會暫時被拒：短時間內再試，[limitMs] 之後照原樣丟出去。
+     * 其他系統沒有這種情形，不重試。
+     */
+    fun <T> retrySharing(windows: Boolean = WINDOWS, limitMs: Long = 1_500, block: () -> T): T {
+        val start = System.nanoTime()
+        while (true) try { return block() } catch (e: java.nio.file.FileSystemException) {
+            // JDK 把「使用中」報成 AccessDeniedException 或沒有細分的 FileSystemException；找不到、已存在等是確定的結果
+            val busy = e is java.nio.file.AccessDeniedException || e.javaClass == java.nio.file.FileSystemException::class.java
+            if (!windows || !busy || (System.nanoTime() - start) / 1_000_000 >= limitMs) throw e
+            Thread.sleep(15)
+        }
+    }
+    private val WINDOWS = System.getProperty("os.name").orEmpty().startsWith("Windows")
 
     /** 這個資料夾所在的檔案系統沒辦法「只建立新檔、已存在就失敗」地原子發布（沒有 hard link）：不存，請使用者換一個位置。 */
     class NoAtomicCreateException(dir: Path?, cause: Throwable?) :

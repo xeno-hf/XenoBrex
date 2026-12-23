@@ -111,6 +111,10 @@ interface Picker {
     fun chooseFolder(startDir: String?, done: (Path) -> Unit)
     /** 選一個 XTune 的安裝檔（.xapk／.apks／.apk）。 */
     fun openPackage(startDir: String?, done: (Path) -> Unit)
+    /** [openPackage]、[openRide] 交出來的檔案用完了。平台給的是暫存複本的話，這時候才能刪。 */
+    fun release(file: Path) {}
+    /** 選一份騎乘紀錄（.loga、.xbl 或 XTune 分享的 ZIP）；只讀，不換掉目前的檔案。預設同 [pickTune]。 */
+    fun openRide(startDir: String?, done: (Path) -> Unit) = pickTune(startDir, done)
     /** 能不能讓使用者自己指定資料夾（定義檔、備份）；iPad 一律用 App 自己的資料夾。 */
     val canChooseFolders: Boolean get() = true
 }

@@ -70,10 +70,12 @@ internal fun ride(args: List<String>) {
             for ((n, f) in targets) writeFileAtomically(f.toFile(), r.bytes(n))
             println("Wrote ${r.members.size - 1} files to ${dir.path}")
         }
+        "afr" -> rideAfr(args.drop(1))
         else -> fail("""Usage:
   xbrex ride info <ride.xbl> [--lookup]       Recording, vehicle, writes to the ECU (--lookup: vehicle name from the official list)
   xbrex ride writes <ride.xbl>                Every write the app sent to the ECU during the ride, with the ECU's answer
   xbrex ride export <ride.xbl> <out dir>      Unpack every member
-  xbrex ride export <ride.xbl> --loga [out]   Write only the loga, for XTune""")
+  xbrex ride export <ride.xbl> --loga [out]   Write only the loga, for XTune
+$RIDE_AFR_USAGE""")
     }
 }

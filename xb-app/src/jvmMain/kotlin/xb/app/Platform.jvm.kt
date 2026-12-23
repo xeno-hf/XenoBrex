@@ -150,6 +150,8 @@ interface FilePicker {
     fun chooseFolder(startDir: String?): File?
     /** 選一個 XTune 的安裝檔（.xapk／.apks／.apk）。 */
     fun openPackage(startDir: String?): File?
+    /** 選一份騎乘紀錄（.loga、.xbl、.zip）。 */
+    fun openRide(startDir: String?): File? = null
 }
 
 fun FilePicker.asPicker(): Picker = object : Picker {
@@ -158,6 +160,7 @@ fun FilePicker.asPicker(): Picker = object : Picker {
         this@asPicker.saveTune(startDir, suggestedName)?.let { done(it.absoluteFile.toOkioPath()) }
     }
     override fun chooseFolder(startDir: String?, done: (Path) -> Unit) { this@asPicker.chooseFolder(startDir)?.let { done(it.absoluteFile.toOkioPath()) } }
+    override fun openRide(startDir: String?, done: (Path) -> Unit) { this@asPicker.openRide(startDir)?.let { done(it.absoluteFile.toOkioPath()) } }
     override fun openPackage(startDir: String?, done: (Path) -> Unit) { this@asPicker.openPackage(startDir)?.let { done(it.absoluteFile.toOkioPath()) } }
 }
 

@@ -70,6 +70,24 @@ Please note:
 - This option only lists **tables the definition already has for your model**. XenoBrex does not unlock paid functions or tables that aRacer has not enabled for your model.
 - An axis is shared by several tables. Changing it changes every table that uses it, so think it through and back up first.
 
+## 5. See the AFR in each cell of a ride
+
+"AFR…" in the toolbar (or "Ride log AFR…" in the middle of the window when no file is open) opens a ride log and averages the measured AFR of the whole ride into each cell of the fuel map. You don't have to hold the throttle still.
+
+- **A wideband O2 sensor is needed**: it uses `AFR_WBO2` from the log. If the sensor is missing or not warmed up, or the channel was not recorded, it says there is no usable measured AFR. Target AFR and the narrowband sensor are not used in its place.
+- **Files it opens**: XTune's `.loga` (also the `.zip` XTune shares) and `.xbl` packed by ReX.
+- **Cells**: "RPM × TPS" or "RPM × intake pressure". With a tune open, the axes come from that file's own fuel tables, and you can choose which table to match. Without one, built-in axes are used; the screen says so, and the cells may not match your table.
+- **Pressure unit**: if XTune logged intake pressure in psi, it is converted to kPa and the screen says so. The file does not state the unit, so it is judged from the range of values.
+- **Limits**: for example lower 12 and upper 13. Cells above the upper limit are marked ▲, cells below the lower limit ▼, and they are listed beside the grid.
+- **Click a cell** for its average, target, difference, time and number of samples. Cells with too little time only show "·" and no average; "Shortest time in a cell" can be 0.3, 1 or 3 s.
+- **Data left out**: engine not running, fuel cut, coasting with the throttle closed, the throttle changing quickly, and no valid wideband reading. The time left out for each is shown. If the throttle or fuel cut was not recorded, that data cannot be left out, and the screen says so.
+
+An O2 sensor reacts a little later than the engine, so cells you pass through quickly are less accurate. The longer the time in a cell, the more you can rely on it.
+
+This only shows measured data. It does not change the tune file and writes nothing to the ECU.
+
+On the command line: `xbrex ride afr <log> --low 12 --high 13`; add `--tune <tune>` to use that file's axes.
+
 ## Next
 
 - [Connect to the ECU and tune live](live-tuning.en.md)

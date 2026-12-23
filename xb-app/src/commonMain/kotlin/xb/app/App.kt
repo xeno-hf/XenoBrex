@@ -18,12 +18,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import okio.Path
 
 /** 系統剪貼簿。 */
@@ -101,8 +104,17 @@ private fun AppContent(state: AppState, picker: Picker, clipboard: ClipboardBrid
     var restoreFile by remember { mutableStateOf<Path?>(null) }
     /** 選備份時的那次即時調校：確認寫回時還要是同一次。 */
     var restoreAt by remember { mutableStateOf<EcuPhase?>(null) }
+    /** 正在看的騎乘紀錄（每格空燃比）。每次選檔都是新的物件：再選同一個路徑也要重讀。 */
+    var ride by remember { mutableStateOf<PickedRide?>(null) }
     val scope = rememberCoroutineScope()
 
+    // 匯入在這一層跑：設定頁、金鑰視窗關掉也不會中斷
+    fun importPackage(done: (String?) -> Unit) = picker.openPackage(state.settings.lastDir) { f ->
+        scope.launch { try { done(state.importXTuneInBackground(f)) } finally { picker.release(f) } }
+    }
+    val importOrError = { importPackage { problem -> problem?.let { state.error = it } } }
+
+    fun openRide() { picker.openRide(state.settings.rideDir ?: state.settings.ridesDir) { f -> state.settings.rideDir = f.parent?.toString(); ride = PickedRide(f) } }
     fun doOpen() { picker.openTune(state.settings.lastDir) { state.open(it) } }
     fun requestOpen() { if (state.hasChanges) confirmOpen = true else doOpen() }
     fun saveAs() {
@@ -137,7 +149,7 @@ private fun AppContent(state: AppState, picker: Picker, clipboard: ClipboardBrid
             },
         ) {
             if (state.pack == null) {
-                Setup(state, picker) { state.about = true }
+                Setup(state, picker, importOrError) { state.about = true }
             } else {
                 TopBar(state, ::requestOpen, ::saveAs, { picker.pickTune(state.settings.lastDir, state.forThisFile { state.openOther(it) }) }, { showReport = true }, { state.about = true },
                     onEcu = { if (state.ecu == null) showConnect = true else state.ecuControl.disconnect(scope) },
@@ -150,7 +162,8 @@ private fun AppContent(state: AppState, picker: Picker, clipboard: ClipboardBrid
                     onSettings = { state.showSettings = true },
                     onPassword = { showPassword = true },
                     onStock = { showStock = true; state.ecuControl.prepareStock(scope) },
-                    onQb = { showQb = true })
+                    onQb = { showQb = true },
+                    onRide = ::openRide)
                 EtherLine()
                 if (state.session == null) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -164,6 +177,7 @@ private fun AppContent(state: AppState, picker: Picker, clipboard: ClipboardBrid
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 ToolButton(tr("home.open"), tr("home.open.hint"), primary = true, tag = "openBig") { requestOpen() }
                                 ToolButton(tr("bar.ecu"), tr("home.connect.hint"), tag = "connectBig") { showConnect = true }
+                                ToolButton(tr("home.ride"), tr("bar.ride.hint"), tag = "rideBig") { openRide() }
                             }
                             Spacer(Modifier.height(16.dp))
                             Text(tr("home.liveTip"), fontSize = 12.sp, color = Xb.dim)
@@ -221,16 +235,24 @@ private fun AppContent(state: AppState, picker: Picker, clipboard: ClipboardBrid
             FlashConfirmDialog(tr("ecu.restore.title"), tr("ecu.restore.detail", f.name),
                 { restoreFile = null; if (state.ecu === restoreAt) state.ecuControl.restore(scope, f) else state.message = tr("ecu.err.offerStale"); restoreAt = null }) { restoreFile = null; restoreAt = null }
         }
+        ride?.let { r -> key(r) { RideAfrDialog(state, r.file, onOpen = ::openRide, onRead = { picker.release(r.file) }) { ride = null } } }
         if (state.about) AboutDialog(state) { state.about = false }
-        if (state.showSettings) SettingsDialog(state, picker) { state.showSettings = false }
-        KeyDialog(state, clipboard, picker)
+        if (state.showSettings) SettingsDialog(state, picker, importOrError) { state.showSettings = false }
+        KeyDialog(state, clipboard, ::importPackage)
+        // 最後放：蓋在其他視窗上面，做完之前不能關
+        if (state.importing) AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {},
+            title = { Text(tr("import.running")) },
+            text = { LinearProgressIndicator(Modifier.fillMaxWidth().testTag("importing")) },
+        )
     }
 }
 
 @Composable
 private fun TopBar(state: AppState, onOpen: () -> Unit, onSaveAs: () -> Unit, onCompare: () -> Unit, onReport: () -> Unit, onAbout: () -> Unit,
                    onEcu: () -> Unit, onFlash: () -> Unit, onRestore: () -> Unit, onSettings: () -> Unit, onPassword: () -> Unit = {}, onStock: () -> Unit = {},
-                   onQb: () -> Unit = {}) {
+                   onQb: () -> Unit = {}, onRide: () -> Unit = {}) {
     val rev = state.revision
     val s = state.session
     val dirty = rev >= 0 && state.hasChanges
@@ -264,6 +286,7 @@ private fun TopBar(state: AppState, onOpen: () -> Unit, onSaveAs: () -> Unit, on
         if (state.ecuControl.loggedInLink != null) ToolButton(tr("bar.password"), tr("bar.password.hint"), tag = "password") { onPassword() }
         if (quickBurnAvailable && state.qbEnabled && state.ecuControl.loggedInLink != null) ToolButton(tr("bar.qb"), tr("bar.qb.hint"), tag = "qb") { onQb() }
         ToolButton(tr("bar.settings"), tr("bar.settings.hint"), tag = "settings") { onSettings() }
+        ToolButton(tr("bar.ride"), tr("bar.ride.hint"), tag = "ride") { onRide() }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             if (s != null) {
@@ -320,7 +343,7 @@ private fun StatusBar(state: AppState) {
 }
 
 @Composable
-private fun Setup(state: AppState, picker: Picker, onAbout: () -> Unit) {
+private fun Setup(state: AppState, picker: Picker, onImport: () -> Unit, onAbout: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(Modifier.width(600.dp).panel(16).padding(28.dp), horizontalAlignment = Alignment.Start) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -348,9 +371,7 @@ private fun Setup(state: AppState, picker: Picker, onAbout: () -> Unit) {
                 if (picker.canChooseFolders) ToolButton(tr("defs.choose"), tr("defs.choose.hint"), primary = true, tag = "chooseDefs") {
                     picker.chooseFolder(state.settings.definitionsDir) { state.setDefinitionsDir(it) }
                 }
-                ToolButton(tr("defs.import"), tr("defs.import.hint"), primary = !picker.canChooseFolders, tag = "importXTune") {
-                    picker.openPackage(state.settings.lastDir) { f -> state.importXTune(f)?.let { state.error = it } }
-                }
+                ToolButton(tr("defs.import"), tr("defs.import.hint"), primary = !picker.canChooseFolders, tag = "importXTune") { onImport() }
             }
             Spacer(Modifier.height(12.dp))
             Text(
@@ -363,7 +384,7 @@ private fun Setup(state: AppState, picker: Picker, onAbout: () -> Unit) {
 
 /** 跟使用者要金鑰：貼上兩段文字，拿加密的檔案試過才收下。 */
 @Composable
-private fun KeyDialog(state: AppState, clipboard: ClipboardBridge, picker: Picker) {
+private fun KeyDialog(state: AppState, clipboard: ClipboardBridge, onImport: ((String?) -> Unit) -> Unit) {
     val prompt = state.keyPrompt ?: return
     var text by remember(prompt) { mutableStateOf("") }
     var problem by remember(prompt) { mutableStateOf<String?>(null) }
@@ -400,7 +421,7 @@ private fun KeyDialog(state: AppState, clipboard: ClipboardBridge, picker: Picke
         dismissButton = {
             Row {
                 if (prompt.manage && has) TextButton(onClick = { state.forgetKeys() }, modifier = Modifier.testTag("keyForget")) { Text(tr("keys.forget")) }
-                TextButton(onClick = { picker.openPackage(state.settings.lastDir) { problem = state.importXTune(it) } }, modifier = Modifier.testTag("keyFromXTune")) { Text(tr("keys.fromXTune")) }
+                TextButton(onClick = { onImport { problem = it } }, modifier = Modifier.testTag("keyFromXTune")) { Text(tr("keys.fromXTune")) }
                 TextButton(onClick = { clipboard.get()?.let { text = it.trim(); problem = null } }, modifier = Modifier.testTag("keyPaste")) { Text(tr("keys.paste")) }
                 TextButton(onClick = { state.cancelKeys() }, modifier = Modifier.testTag("keyCancel")) { Text(tr("common.cancel")) }
             }
@@ -481,3 +502,5 @@ private fun ReportDialog(state: AppState, onClose: () -> Unit) {
         text = { Text(lines.joinToString("\n"), fontSize = 13.sp, modifier = Modifier.testTag("reportText")) },
     )
 }
+
+private class PickedRide(val file: Path)

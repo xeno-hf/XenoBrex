@@ -47,6 +47,14 @@ private class AwtPicker(private val frame: () -> Frame?) : FilePicker {
         return d.file?.let { File(d.directory, it) }
     }
 
+    override fun openRide(startDir: String?): File? {
+        val d = FileDialog(frame(), tr("dialog.openRide"), FileDialog.LOAD)
+        startDir?.let { d.directory = it }
+        d.setFilenameFilter { _, name -> name.substringAfterLast('.', "").lowercase() in listOf("loga", "xbl", "zip") }
+        d.isVisible = true
+        return d.file?.let { File(d.directory, it) }
+    }
+
     override fun chooseFolder(startDir: String?): File? {
         val c = JFileChooser(startDir)
         c.fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
@@ -83,7 +91,8 @@ private fun ui(args: Array<String>) = application {
     val rev = state.revision
     val name = state.session?.file?.name
     Window(
-        onCloseRequest = { if (state.hasChanges) confirmClose = true else closeApp() },
+        // 匯入中不關（幾秒就好）：中斷的話要重新匯入
+        onCloseRequest = { if (state.importing) Unit else if (state.hasChanges) confirmClose = true else closeApp() },
         icon = AppIcon,
         title = (if (name != null) "$name${if (rev >= 0 && state.hasChanges) " ●" else ""} — " else "") + "XenoBrex",
         // 視窗大小跟著縮放放大，但不超過螢幕

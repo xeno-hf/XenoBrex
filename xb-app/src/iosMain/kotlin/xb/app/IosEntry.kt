@@ -244,9 +244,17 @@ internal class IosPicker(private val current: () -> Path?) : Picker {
 
     override fun openPackage(startDir: String?, done: (Path) -> Unit) = present(asCopy = true, { url ->
         (url.path ?: error("Cannot read file")).toPath()
-    }, stale = { p -> runCatching { fs.delete(p) } }) { p ->
-        // asCopy：系統已經複製到暫存區；匯入完就刪掉（安裝檔快 100 MB）
-        try { done(p) } finally { runCatching { fs.delete(p) } }
+    }, stale = { p -> if (p !in copies) runCatching { fs.delete(p) } }) { p -> copies[p] = (copies[p] ?: 0) + 1; done(p) }
+
+    /** 騎乘紀錄只看一次：用系統的暫存複本，不留一份在「文件」（裡面有位置與車輛資料）。 */
+    override fun openRide(startDir: String?, done: (Path) -> Unit) = openPackage(startDir, done)
+
+    /** asCopy 交出去的暫存複本（安裝檔快 100 MB）：用完才刪，匯入與讀紀錄都在背景做。 */
+    private val copies = HashMap<Path, Int>()
+    override fun release(file: Path) {
+        // 同一個路徑又選了一次、前一次還沒讀完：最後一個用完才刪
+        val left = (copies[file] ?: return) - 1
+        if (left > 0) copies[file] = left else { copies.remove(file); runCatching { fs.delete(file) } }
     }
 
     override fun chooseFolder(startDir: String?, done: (Path) -> Unit) {}

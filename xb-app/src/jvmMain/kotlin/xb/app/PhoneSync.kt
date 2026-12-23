@@ -14,8 +14,22 @@ import java.io.File
  * 設定頁的「手機同步（ReX）」：開關同步伺服器、配對、配過的手機、收到的錄製。
  * 伺服器本身在 xb-sync（跟 `xbrex sync serve` 同一份）；這裡只管開關與畫面狀態。
  */
+/**
+ * 匯入正在換定義檔：等它換完再拿 [value]，不會讀到換到一半的，也不會因為剛好在匯入就當成沒有定義檔
+ * （手機的即時資料只在連上時決定能不能解碼、要不要錄）。在同步伺服器的執行緒等；
+ * 等了 [limitMs] 還沒好就丟例外：這次連線中斷，手機會自己重連再試。
+ */
+internal fun <T> afterImport(importing: () -> Boolean, limitMs: Long = 20_000, value: () -> T): T {
+    val end = System.nanoTime() + limitMs * 1_000_000
+    while (importing()) {
+        if (System.nanoTime() >= end) throw java.io.IOException("An XTune import is still running")
+        Thread.sleep(20)
+    }
+    return value()
+}
+
 class PhoneSync(private val state: AppState, store: SyncStore = SyncStore(XbPaths.syncDir())) : PhoneFeed {
-    val sync = XbSync(store, { state.pack }, { ridesDir }, "XenoBrex ${BuildInfo.version}", { state.keys?.container }) { line ->
+    val sync = XbSync(store, { afterImport({ state.importing }) { state.pack } }, { ridesDir }, "XenoBrex ${BuildInfo.version}", { state.keys?.container }) { line ->
         if (state.logToFile) AppLog.write("sync", line)
         state.ecuLog(line)
     }

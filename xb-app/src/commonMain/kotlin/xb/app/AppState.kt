@@ -27,6 +27,8 @@ import xb.tune.TableDiff
 import xb.tune.Tune
 import xb.tune.TuneCompare
 import xb.tune.TuneReport
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import okio.Buffer
 import okio.Path
 import okio.Path.Companion.toPath
@@ -383,28 +385,56 @@ class AppState(
      * 金鑰一定會存下來；定義檔只有在還沒設定定義檔資料夾、或目前用的就是匯入的那個資料夾時才寫入，
      * 不會動使用者自己指定的資料夾。成功回 null，否則回要顯示的說明。
      */
-    fun importXTune(file: Path): String? {
-        val r = try { XTunePackage.read(file) } catch (e: XTuneImportException) { return e.message }
-        val previous = keys
+    fun importXTune(file: Path): String? = finishImport(runImport(file, keys, container, importsDefinitions()))
+
+    /** 正在匯入安裝檔（[importXTune]）。這段期間定義檔與金鑰正在換，畫面蓋住、不能做別的。 */
+    var importing by mutableStateOf(false)
+        private set
+
+    /** 同 [importXTune]，讀安裝檔與換檔在背景做，畫面不會卡住。已經在匯入就不理。 */
+    suspend fun importXTuneInBackground(file: Path): String? {
+        if (importing) return null
+        importing = true
+        return try {
+            val previous = keys; val stored = container; val definitions = importsDefinitions()
+            finishImport(withContext(ioDispatcher + NonCancellable) { runImport(file, previous, stored, definitions) })
+        } finally { importing = false }
+    }
+
+    private fun importsDefinitions() = pack == null || settings.definitionsDir.toPathOrNull()?.let { samePath(it, importDir) } == true
+
+    /** 匯入的結果：[wrote]＝寫了幾個定義檔；[stored]＝現在存著的新金鑰（null＝沒換、或已經換回原來的）；[error]＝沒做成的原因。 */
+    private class ImportOutcome(val wrote: Int, val stored: UserKeys?, val error: String?)
+
+    /** 讀、寫檔案與金鑰的部分：不碰畫面狀態，可以在背景跑。 */
+    private fun runImport(file: Path, previous: UserKeys?, storedContainer: TuneContainer?, definitions: Boolean): ImportOutcome {
+        val r = try { XTunePackage.read(file) } catch (e: XTuneImportException) { return ImportOutcome(0, null, e.message ?: "import failed") }
         var saveFailed: String? = null
         var keyTouched = false
-        fun saveKeys() = try { keyTouched = true; keyVault.save(r.keys); keys = r.keys; keysLoadError = null } catch (e: Exception) { saveFailed = tr("keys.err.save", e.message); throw e }
-        var wrote = 0
-        if (pack == null || settings.definitionsDir.toPathOrNull()?.let { samePath(it, importDir) } == true) {
-            // 定義檔都準備好、要換上去之前才存金鑰；換不成就把金鑰換回來，不留下新金鑰配舊定義檔
-            try {
-                wrote = XTunePackage.installDefinitions(r, importDir, storedKeys = { container }, beforeSwap = ::saveKeys)
-            } catch (e: Exception) {
-                // 原本就沒有金鑰（或讀不到）的不刪新存的：不能把讀不到當成沒有
-                if (keyTouched && previous != null) try { keyVault.save(previous); keys = previous }
-                    catch (k: Exception) { return tr("defs.err.write", importDir.toString(), e.message) + "\n" + tr("keys.err.save", k.message) }
-                return saveFailed ?: tr("defs.err.write", importDir.toString(), e.message)
-            }
-            if (!setDefinitionsDir(importDir)) return error.also { error = null }
-        } else try { saveKeys() } catch (e: Exception) { return saveFailed }
+        var stored: UserKeys? = null
+        fun saveKeys() = try { keyTouched = true; keyVault.save(r.keys); stored = r.keys } catch (e: Exception) { saveFailed = tr("keys.err.save", e.message); throw e }
+        if (!definitions) return try { saveKeys(); ImportOutcome(0, stored, null) } catch (e: Exception) { ImportOutcome(0, stored, saveFailed) }
+        // 定義檔都準備好、要換上去之前才存金鑰；換不成就把金鑰換回來，不留下新金鑰配舊定義檔
+        return try {
+            ImportOutcome(XTunePackage.installDefinitions(r, importDir, storedKeys = { storedContainer }, beforeSwap = ::saveKeys), stored, null)
+        } catch (e: Exception) {
+            val why = saveFailed ?: tr("defs.err.write", importDir.toString(), e.message)
+            // 原本就沒有金鑰（或讀不到）的不刪新存的：不能把讀不到當成沒有
+            if (keyTouched && previous != null) try { keyVault.save(previous); stored = null }
+                catch (k: Exception) { return ImportOutcome(0, stored, tr("defs.err.write", importDir.toString(), e.message) + "\n" + tr("keys.err.save", k.message)) }
+            ImportOutcome(0, stored, why)
+        }
+    }
+
+    private fun finishImport(o: ImportOutcome): String? {
+        o.stored?.let { keys = it; keysLoadError = null }
+        o.error?.let { return it }
+        if (o.wrote > 0 && !setDefinitionsDir(importDir)) return error.also { error = null }
         val prompt = keyPrompt
         keyPrompt = null
-        message = if (wrote > 0) tr("msg.importedBoth", wrote) else tr("msg.importedKeys")
+        message = if (o.wrote > 0) tr("msg.importedBoth", o.wrote) else tr("msg.importedKeys")
+        // 新的金鑰與定義檔都換好了：補完金鑰接著開檔時不能還被當成匯入中
+        importing = false
         prompt?.retry?.invoke()
         return null
     }
@@ -431,6 +461,7 @@ class AppState(
     // ---- 檔案 ----
 
     fun open(file: Path): Boolean {
+        if (importing) { error = tr("import.busy"); return false }
         if (ecu != null) { error = tr("open.err.connected"); return false }
         val p = pack ?: return false
         return try {

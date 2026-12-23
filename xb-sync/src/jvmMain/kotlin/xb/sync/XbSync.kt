@@ -244,6 +244,12 @@ class XbSync(
             _changes.value++
         }
 
+        /** 讀定義檔。讀不到就重拿一次再讀：拿到之後、讀之前剛好換了一套（匯入）的話，第二次拿到的是新的。[pack] 丟的例外往外丟，連線中斷。 */
+        private fun <T : Any> readPack(read: (DefinitionPack) -> T?): T? {
+            repeat(2) { val p = pack() ?: return null; runCatching { read(p) }.getOrNull()?.let { return it } }
+            return null
+        }
+
         override fun live(peer: SyncWire.Peer, input: InputStream): Boolean {
             var layout: DecodedLayout? = null
             var rec: Recorder? = null
@@ -292,10 +298,18 @@ class XbSync(
                     override fun onHello(text: String) {
                         val (_, table, info) = Uplink.parseHello(text)
                         // 用內建定義的 ReX 給平台代號；匯入定義檔的給序號，拿來對這台電腦的定義檔
-                        defsKey = info["rx.defs"]?.takeIf { it.isNotBlank() } ?: info["rx.defs_serial"]?.takeIf { it.isNotBlank() }?.let { sn ->
-                            pack()?.let { p -> p.platforms.firstOrNull { runCatching { p.definitions(it.definition)?.serial }.getOrNull() == sn }?.definition }
+                        val named = info["rx.defs"]?.takeIf { it.isNotBlank() }
+                        val serial = info["rx.defs_serial"]?.takeIf { it.isNotBlank() }
+                        defsKey = named
+                        // 找平台與讀定義用同一套：中間剛好換了一套的話整個重來
+                        val reg = if (named == null && serial == null) null else readPack { p ->
+                            val key = named ?: p.platforms.firstOrNull { runCatching { p.definitions(it.definition)?.serial }.getOrNull() == serial }?.definition
+                            key?.let { k ->
+                                defsKey = k
+                                // 比對過序號之後、讀內容之前剛好換了一套：內容的序號不同就重來，不拿來解碼
+                                p.text("ControlFile_$k")?.takeIf { named != null || xb.tune.Definitions.parse(it).serial == serial }?.let(ChannelRegistry::parse)
+                            }
                         }
-                        val reg = defsKey?.let { key -> runCatching { pack()?.text("ControlFile_$key")?.let(ChannelRegistry::parse) }.getOrNull() }
                         layout = reg?.let { DecodedLayout(it, table) }
                         if (reg == null) log("Sync: ${peer.name} live: no ControlFile_${defsKey ?: "?"} here, values not decoded")
                         if (!recordingAttempted && keepLiveCopy && layout != null) {

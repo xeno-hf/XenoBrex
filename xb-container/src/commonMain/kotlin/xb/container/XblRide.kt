@@ -33,12 +33,19 @@ class XblRide private constructor(
 
     /** 讀一個成員的內容（核對 manifest 的 SHA-256；manifest 自己核對開檔時算的雜湊）。 */
     fun bytes(name: String): ByteArray {
+        val out = okio.Buffer()
+        stream(name) { b, at, n -> out.write(b, at, n) }
+        return out.readByteArray()
+    }
+
+    /** 同 [bytes]，一段一段交給 [sink]（位元組、起點、長度）。雜湊最後才核對得出來：丟例外的話，已經交出去的不能用。 */
+    fun stream(name: String, sink: (ByteArray, Int, Int) -> Unit) {
         val normalized = XbxArchive.safeName(name)
         if (normalized != name) throw XbxException("Bad member name: $name")
         if (name !in members) throw XbxException("$name is not in this ride log")
         val want = when (name) {
             "manifest.json" -> manifestSha
-            "mimetype" -> null
+            "mimetype" -> XbxProject.sha256(MIME.encodeToByteArray())
             else -> hashes[name] ?: throw XbxException("$name is not listed in the manifest")
         }
         val fs = FileSystem.SYSTEM
@@ -50,13 +57,11 @@ class XblRide private constructor(
                 if (e.isDirectory) throw XbxException("$name is a directory")
                 val budget = ArchiveBudget(ArchiveSafety.RIDE)
                 XbxArchive.entry(budget, HashSet(), name)
-                val b = budget.read(z, e)
-                if (name == "mimetype") {
-                    if (!b.contentEquals(MIME.encodeToByteArray())) throw XbxException("Not an .xbl ride log")
-                } else if (XbxProject.sha256(b) != want) {
-                    throw XbxException("$name does not match its checksum; the ride log is damaged")
+                val got = XbCrypto.sha256Stream().use { md ->
+                    budget.consume(z, e) { b, off, len -> md.update(b, off, off + len); sink(b, off, len) }
+                    XbCrypto.hex(md.digest())
                 }
-                return b
+                if (got != want) throw XbxException(if (name == "mimetype") "Not an .xbl ride log" else "$name does not match its checksum; the ride log is damaged")
             }
         } catch (e: XbxException) {
             throw e
@@ -75,7 +80,8 @@ class XblRide private constructor(
 
         fun isXbl(bytes: ByteArray): Boolean = XbxProject.mimetypeOf(bytes) == MIME
 
-        fun open(path: Path, fs: FileSystem = FileSystem.SYSTEM): XblRide {
+        /** [check]：核對內容時每一段叫一次，要取消就丟例外。 */
+        fun open(path: Path, fs: FileSystem = FileSystem.SYSTEM, check: () -> Unit = {}): XblRide {
             val meta = fs.followedMetadata(path)
             if (meta?.isRegularFile != true) throw XbxException("Cannot read the file")
             val length = meta.size ?: throw XbxException("Cannot read the file")
@@ -124,7 +130,7 @@ class XblRide private constructor(
                     for ((name, want) in listed) {
                         val e = entries.getValue(name)
                         val got = XbCrypto.sha256Stream().use { md ->
-                            budget.consume(z, e) { b, off, len -> md.update(b, off, off + len) }
+                            budget.consume(z, e) { b, off, len -> check(); md.update(b, off, off + len) }
                             XbCrypto.hex(md.digest())
                         }
                         if (got != want) throw XbxException("$name does not match its checksum; the ride log is damaged")

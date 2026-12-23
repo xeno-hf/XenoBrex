@@ -304,4 +304,19 @@ class FileSafetyTest {
             assertEquals("mine", Files.readString(d))
         } finally { dir.toFile().deleteRecursively() }
     }
+
+    /** Windows 上檔案剛好被開著：短時間內再試；一直被拒、或不是「使用中」的原因就照原樣丟出去。 */
+    @Test
+    fun aFileInUseIsRetriedForAShortTimeOnWindows() {
+        var n = 0
+        assertEquals("ok", SafeFiles.retrySharing(windows = true) { if (++n < 3) throw java.nio.file.AccessDeniedException("f") else "ok" })
+        assertEquals(3, n)
+        n = 0
+        assertTrue(runCatching { SafeFiles.retrySharing(windows = true, limitMs = 60) { n++; throw java.nio.file.FileSystemException("f") } }.exceptionOrNull() is java.nio.file.FileSystemException)
+        assertTrue(n > 1)
+        for ((windows, e) in listOf(true to java.nio.file.NoSuchFileException("f"), false to java.nio.file.AccessDeniedException("f"))) {
+            n = 0
+            assertTrue(runCatching { SafeFiles.retrySharing(windows = windows) { n++; throw e } }.exceptionOrNull() === e); assertEquals(1, n)
+        }
+    }
 }

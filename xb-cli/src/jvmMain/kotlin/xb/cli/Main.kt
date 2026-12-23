@@ -50,7 +50,8 @@ private const val USAGE = """xbrex: XenoBrex command-line tool (inspect, edit, c
                                               always cleared; tables whose meaning changed cannot be carried.
   xbrex project new|info|log|export|notes ...  XenoBrex projects (.xbx): tune, vehicle notes, change log, ECU read-backs,
                                               conversion reports. Run xbrex project for details.
-  xbrex ride info|export ...                  Ride logs (.xbl, shared with ReX). Run xbrex ride for details.
+  xbrex ride info|export|afr ...              Ride logs (.xbl, shared with ReX); afr: average measured AFR in each cell, also
+                                              from a .loga. Run xbrex ride for details.
   xbrex sync serve|phones|forget|rides|mapdefs ...
                                               Let ReX phones connect: live data, recordings, map definitions.
                                               Run xbrex sync for details.

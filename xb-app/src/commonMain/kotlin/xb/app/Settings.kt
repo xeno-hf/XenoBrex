@@ -94,6 +94,25 @@ class Settings(private val store: SettingsStore, private val defaultDefinitions:
         get() = props.getProperty("ridesDir")
         set(v) { if (v == null) props.remove("ridesDir") else props.setProperty("ridesDir", v); save() }
 
+    /** 上次開騎乘紀錄的資料夾（每格空燃比）。 */
+    var rideDir: String?
+        get() = props.getProperty("rideDir")
+        set(v) { if (v == null) props.remove("rideDir") else props.setProperty("rideDir", v); save() }
+
+    /** 每格空燃比的上下限（null＝不設）與每格至少停留幾秒。 */
+    var afrLow: Double?
+        get() = limit("afrLow")
+        set(v) { setLimit("afrLow", v) }
+    var afrHigh: Double?
+        get() = limit("afrHigh")
+        set(v) { setLimit("afrHigh", v) }
+    var afrMinSeconds: Double
+        get() = limit("afrMinSeconds") ?: rx.defs.AfrLimits.DEFAULT_MIN_SECONDS
+        set(v) { setLimit("afrMinSeconds", v) }
+
+    private fun limit(key: String): Double? = props.getProperty(key)?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+    private fun setLimit(key: String, v: Double?) { if (v == null) props.remove(key) else props.setProperty(key, v.toString()); save() }
+
     /** 使用者自己調的介面縮放，疊在系統縮放上面。1.0＝不調。 */
     var zoom: Float
         get() = props.getProperty("zoom")?.toFloatOrNull()?.coerceIn(ZOOM_MIN, ZOOM_MAX) ?: 1f

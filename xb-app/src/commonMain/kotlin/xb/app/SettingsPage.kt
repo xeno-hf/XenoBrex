@@ -45,7 +45,7 @@ import rx.defs.ChannelDef
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsDialog(state: AppState, picker: Picker, onClose: () -> Unit) {
+fun SettingsDialog(state: AppState, picker: Picker, onImport: () -> Unit, onClose: () -> Unit) {
     var pickingVar by remember { mutableStateOf<Int?>(null) }
     AlertDialog(
         onDismissRequest = onClose,
@@ -82,9 +82,7 @@ fun SettingsDialog(state: AppState, picker: Picker, onClose: () -> Unit) {
                     if (picker.canChooseFolders) ToolButton(tr("defs.choose"), tr("defs.choose.hint"), tag = "settingsDefs") {
                         picker.chooseFolder(state.settings.definitionsDir) { state.setDefinitionsDir(it) }
                     }
-                    ToolButton(tr("defs.import"), tr("defs.import.hint"), tag = "settingsImport") {
-                        picker.openPackage(state.settings.lastDir) { f -> state.importXTune(f)?.let { state.error = it } }
-                    }
+                    ToolButton(tr("defs.import"), tr("defs.import.hint"), tag = "settingsImport") { onImport() }
                 }
                 Spacer(Modifier.height(10.dp))
                 Label(tr("keys.title"))

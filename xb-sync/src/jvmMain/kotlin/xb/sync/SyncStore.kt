@@ -92,7 +92,7 @@ class SyncStore(val dir: File) {
     private fun load(f: File): Properties {
         val p = Properties()
         if (!f.isFile) return p
-        val bytes = Files.newInputStream(f.toPath()).use { SafeFiles.boundedRead(it, MAX_BYTES) }
+        val bytes = SafeFiles.retrySharing { Files.newInputStream(f.toPath()) }.use { SafeFiles.boundedRead(it, MAX_BYTES) }
         p.load(ByteArrayInputStream(bytes))
         return p
     }
